@@ -1,0 +1,15 @@
+name: Core and Apple builds
+on: [push, pull_request]
+jobs:
+  core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: apple/build-macos.sh
+      - run: |
+          swiftc -I apple/include apple/RoundTrip.swift target/release/libtf_scratch.a -o target/round-trip
+          target/round-trip
+      - run: brew install xcodegen
+      - run: apple/build-ios.sh
+      - run: xcodebuild -project apple/TheFlow.xcodeproj -scheme TheFlow -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build

@@ -1,0 +1,7 @@
+/target
+
+/apple/TheFlowCore.xcframework
+/apple/TheFlow.xcodeproj
+
+.DS_Store
+/nvim.log

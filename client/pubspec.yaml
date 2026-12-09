@@ -1,0 +1,22 @@
+name: theflow
+description: TheFlow task manager
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.10.0
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  ffi: ^2.1.4
+  hooks: ^2.1.0
+  native_toolchain_rust: ^1.1.2
+  path_provider: ^2.1.5
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
