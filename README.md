@@ -1,20 +1,43 @@
 # TheFlow
 
-**A local-first task planner for Mac.** TheFlow’s philosophy is based on David Allen’s [Getting Things Done® (GTD)](https://gettingthingsdone.com/what-is-gtd/). Capture what’s on your mind in Inbox, decide the next action for each project, and review your projects regularly. The Flutter workspace runs against a Rust library and a SQLite database on your device.
+**A local-first task planner for Mac.** Capture commitments in Inbox, choose a concrete next action, and keep your projects current through regular review. TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://gettingthingsdone.com/what-is-gtd/).
 
-![TheFlow workspace showing a kitchen garden project with nested tasks and a folder sidebar](docs/images/mac-workspace.png)
+![TheFlow Mac app with the perspective rail, project browser, and Kitchen garden task outline](docs/images/mac-workspace.png)
 
-## A day in TheFlow
+## From capture to next action
 
-| When you want to… | Open |
+| GTD step | In TheFlow |
 | --- | --- |
-| Capture something without leaving your current project | **Quick Entry** · Press **⌘N**. Add a name, choose a project or keep it in Inbox, and optionally set dates and tags. |
-| Find your next action | **Available** · Sequential projects and task groups expose the next eligible task. |
-| See what’s coming up | **Forecast** · Browse due and deferred dates. Use **Flagged** to keep your own shortlist. |
-| Group work across projects | **Tags** · Nest tags, move them between groups, or select **Untagged**. |
-| Revisit a project | **Review** · Open its outline, adjust its review interval, and mark it reviewed. |
+| **Capture** | Click **New Task** in the title bar or press **⌘N** to get a thought into Inbox. |
+| **Clarify** | Rewrite each actionable item as a concrete next action, such as “Measure the sunny corner.” Give outcomes that take several actions a project. |
+| **Organize** | Group projects in folders and tag actions with the context where you can do them. Use sequential order when one action depends on another. |
+| **Reflect** | Open **Review** during your Weekly Review and check that each active project has a clear next action. |
+| **Engage** | Open **Available** to see what you can work on now. Use **Tags** to choose an action that fits your context. |
 
-Click a task name to rename it in place. Right-click a row to organize it. Tasks and projects support repeating schedules, and **Undo** and **Redo** are available across app restarts.
+### Schedule when timing matters
+
+Use **Due** for a real deadline and **Deferred** for an action that becomes available later. **Forecast** brings overdue tasks and the next seven days of due and deferred dates into one view. Open the task’s details to pick a date and time.
+
+![Forecast grouping overdue tasks, today's deadline, and upcoming due and deferred actions by date](docs/images/mac-forecast.png)
+
+### Review one project at a time
+
+The middle pane shows projects ready for review. Select one to see its task outline, review interval, and last review date. When the project reflects what you intend to do next, click **Mark Reviewed** to advance to the next project.
+
+![Review with the project queue on the left, the Seed swap outline on the right, and a Mark Reviewed button](docs/images/mac-review.png)
+
+### Repeat commitments that come back
+
+Set a **Regularly** repeat for a fixed rhythm, such as checking seed trays on Tuesdays and Fridays. Use **From Completion** when the next interval should start from the work you just finished. The editor previews the next occurrence so you can check the schedule before saving.
+
+<img src="docs/images/mac-repeat.png" width="510" alt="Task details for Check the seed trays with a weekly Tuesday and Friday repeat and a preview of its next due date">
+
+### Work quickly on Mac
+
+- Type `Buy stamps #errands @Personal` in Quick Entry to assign a tag and project as you capture. Use **Tab** to apply a suggestion and **Return** to save.
+- Click a task name to rename it in place. Right-click a row for its actions or press **⌘I** to toggle details.
+- Drag the divider beside the project, tag, or review list to resize it. Press **⌘F** to search or use **Appearance** in the title bar to choose a theme.
+- **Undo** and **Redo** are available across app restarts.
 
 ## Run on macOS
 
