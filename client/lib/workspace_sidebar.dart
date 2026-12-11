@@ -1,28 +1,30 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'inbox_store.dart';
+import 'project_order_icon.dart';
 import 'row_menu.dart';
 
 const _background = Color(0xff183a32);
 const _mint = Color(0xffb5d8ba);
 const _selection = Color(0xff31564a);
 
-enum _Action { subfolder, project, rename, folder, root, up, down }
+enum _Action { subfolder, project, rename, folder, root, up, down, delete }
 
 class WorkspaceSidebar extends StatefulWidget {
   const WorkspaceSidebar({
     super.key,
     required this.entries,
+    required this.showTags,
     required this.tags,
     required this.selectedTag,
     required this.untaggedOnly,
     required this.onTag,
     required this.onEditTag,
-    required this.onQuickEntry,
     required this.onTagAction,
-    required this.onBrowseProjects,
-    required this.view,
-    required this.onView,
+    required this.onReorderTag,
+    required this.collapsedTags,
+    required this.onToggleTag,
     required this.selectedProject,
     required this.collapsed,
     required this.enabled,
@@ -31,6 +33,7 @@ class WorkspaceSidebar extends StatefulWidget {
     required this.onNewFolder,
     required this.onNewProject,
     required this.onRename,
+    required this.onDelete,
     required this.onToggle,
     required this.onMove,
   });
@@ -41,9 +44,10 @@ class WorkspaceSidebar extends StatefulWidget {
   final void Function(int? id, {bool untagged}) onTag;
   final ValueChanged<int?> onEditTag;
   final void Function(WorkspaceTag, String) onTagAction;
-  final VoidCallback onBrowseProjects, onQuickEntry;
-  final String? view;
-  final ValueChanged<String> onView;
+  final void Function(int tag, int anchor, bool after) onReorderTag;
+  final Set<int> collapsedTags;
+  final ValueChanged<int> onToggleTag;
+  final bool showTags;
   final List<SidebarEntry> entries;
   final int selectedProject;
   final Set<int> collapsed;
@@ -52,7 +56,7 @@ class WorkspaceSidebar extends StatefulWidget {
   final ValueChanged<Project> onSelect;
   final ValueChanged<int?> onNewFolder;
   final ValueChanged<int?> onNewProject;
-  final ValueChanged<SidebarEntry> onRename;
+  final ValueChanged<SidebarEntry> onRename, onDelete;
   final ValueChanged<int> onToggle;
   final void Function(SidebarEntry, SidebarDestination, int?) onMove;
 
@@ -62,125 +66,158 @@ class WorkspaceSidebar extends StatefulWidget {
 
 class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
   bool dragging = false;
-  final collapsedTags = <int>{};
 
-  Widget tagBrowser() {
+  List<Widget> tagBrowser() {
     final children = <int?, List<WorkspaceTag>>{};
     for (final tag in widget.tags) (children[tag.parent] ??= []).add(tag);
     final seen = <int>{};
-    Iterable<Widget> branch(int? parent, int depth) sync* {
+    final rows = <({WorkspaceTag tag, int depth})>[];
+    void branch(int? parent, int depth) {
       for (final tag in children[parent] ?? const <WorkspaceTag>[]) {
         if (!seen.add(tag.id)) continue;
-        final nested = children.containsKey(tag.id);
-        final closed = collapsedTags.contains(tag.id);
-        final menu = PopupMenuButton<String>(
-          tooltip: 'Organize ${tag.name}',
-          enabled: widget.canOrganize,
-          icon: const Icon(Icons.more_horiz, color: _mint, size: 16),
-          onSelected: (action) => widget.onTagAction(tag, action),
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'child', child: Text('New subtag…')),
-            PopupMenuItem(value: 'rename', child: Text('Rename…')),
-            PopupMenuItem(value: 'move', child: Text('Move tag…')),
-            PopupMenuItem(value: 'delete', child: Text('Delete unused tag')),
-          ],
-        );
-        yield RowMenu(
-          menu: menu,
-          child: ListTile(
-            trailing: menu,
-            key: ValueKey('sidebar-tag-${tag.id}'),
-            dense: true,
-            contentPadding: EdgeInsets.only(
-              left: 8 + depth.clamp(0, 4) * 10,
-              right: 4,
-            ),
-            minLeadingWidth: 18,
-            horizontalTitleGap: 6,
-            leading: nested
-                ? IconButton(
-                    tooltip: '${closed ? "Expand" : "Collapse"} ${tag.name}',
-                    onPressed: () => setState(() {
-                      if (!collapsedTags.remove(tag.id))
-                        collapsedTags.add(tag.id);
-                    }),
-                    icon: Icon(
-                      closed ? Icons.chevron_right : Icons.expand_more,
-                    ),
-                  )
-                : const Icon(Icons.sell_outlined, size: 17),
-            selected: widget.selectedTag == tag.id,
-            title: Text(tag.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: widget.enabled ? () => widget.onTag(tag.id) : null,
-          ),
-        );
-        if (!closed) yield* branch(tag.id, depth + 1);
+        rows.add((tag: tag, depth: depth));
+        if (!widget.collapsedTags.contains(tag.id)) branch(tag.id, depth + 1);
       }
     }
 
-    return ListTileTheme(
-      textColor: Colors.white70,
-      iconColor: _mint,
-      selectedColor: Colors.white,
-      selectedTileColor: _selection,
-      child: Column(
-        children: [
-          Row(
+    branch(null, 0);
+
+    void reorder(int from, int to) {
+      if (!widget.canOrganize || from == to) return;
+      final source = rows[from].tag;
+      final after = from < to;
+      // Moving past a branch means moving past its parent and all descendants.
+      // Only siblings crossed by the drag participate in this reorder.
+      final crossed = after
+          ? rows.getRange(from + 1, to + 1)
+          : rows.getRange(to, from).toList().reversed;
+      final sibling = crossed
+          .where((row) => row.tag.parent == source.parent)
+          .lastOrNull;
+      if (sibling != null)
+        widget.onReorderTag(source.id, sibling.tag.id, after);
+    }
+
+    Widget tagRow(int index) {
+      final (:tag, :depth) = rows[index];
+      final nested = children.containsKey(tag.id);
+      final closed = widget.collapsedTags.contains(tag.id);
+      final menu = PopupMenuButton<String>(
+        tooltip: 'Organize ${tag.name}',
+        enabled: widget.canOrganize,
+        padding: EdgeInsets.zero,
+        icon: const Icon(Icons.more_horiz, color: _mint, size: 16),
+        onSelected: (action) => widget.onTagAction(tag, action),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'child', child: Text('New subtag…')),
+          PopupMenuItem(value: 'rename', child: Text('Rename…')),
+          PopupMenuItem(value: 'move', child: Text('Move tag…')),
+          PopupMenuItem(value: 'delete', child: Text('Delete unused tag')),
+        ],
+      );
+      return RowMenu(
+        key: ValueKey(tag.id),
+        menu: menu,
+        child: ListTile(
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Expanded(
-                child: Text(
-                  'Tags',
-                  style: TextStyle(color: _mint, fontWeight: FontWeight.w600),
+              ReorderableDragStartListener(
+                index: index,
+                enabled: widget.canOrganize,
+                child: Tooltip(
+                  message: 'Drag to reorder ${tag.name}',
+                  child: const MouseRegion(
+                    cursor: SystemMouseCursors.grab,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 3, vertical: 8),
+                      child: Icon(Icons.drag_indicator, size: 16),
+                    ),
+                  ),
                 ),
               ),
-              if (widget.selectedTag != null)
-                IconButton(
-                  tooltip: 'Rename tag',
-                  color: _mint,
-                  onPressed: widget.enabled
-                      ? () => widget.onEditTag(widget.selectedTag)
-                      : null,
-                  icon: const Icon(Icons.edit_outlined, size: 18),
-                ),
-              IconButton(
-                tooltip: 'New tag',
-                color: _mint,
-                onPressed: widget.enabled ? () => widget.onEditTag(null) : null,
-                icon: const Icon(Icons.add),
-              ),
+              SizedBox(width: 28, child: menu),
             ],
           ),
-          Expanded(
-            child: ListView(
+          key: ValueKey('sidebar-tag-${tag.id}'),
+          dense: true,
+          contentPadding: EdgeInsets.only(
+            left: 8 + depth.clamp(0, 4) * 10,
+            right: 4,
+          ),
+          minLeadingWidth: 18,
+          horizontalTitleGap: 6,
+          leading: nested
+              ? IconButton(
+                  tooltip: '${closed ? "Expand" : "Collapse"} ${tag.name}',
+                  onPressed: () => widget.onToggleTag(tag.id),
+                  icon: Icon(closed ? Icons.chevron_right : Icons.expand_more),
+                )
+              : const Icon(Icons.sell_outlined, size: 17),
+          selected: widget.selectedTag == tag.id,
+          title: Text(tag.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          onTap: widget.enabled ? () => widget.onTag(tag.id) : null,
+        ),
+      );
+    }
+
+    return [
+      SliverToBoxAdapter(
+        child: Column(
+          children: [
+            Row(
               children: [
-                ListTile(
-                  dense: true,
-                  selected: widget.selectedTag == null && !widget.untaggedOnly,
-                  title: const Text('All tags'),
-                  onTap: widget.enabled ? () => widget.onTag(null) : null,
+                const Expanded(
+                  child: Text(
+                    'Tags',
+                    style: TextStyle(color: _mint, fontWeight: FontWeight.w600),
+                  ),
                 ),
-                ListTile(
-                  key: const ValueKey('sidebar-untagged'),
-                  dense: true,
-                  selected: widget.untaggedOnly,
-                  title: const Text('Untagged'),
-                  onTap: widget.enabled
-                      ? () => widget.onTag(null, untagged: true)
+                if (widget.selectedTag != null)
+                  IconButton(
+                    tooltip: 'Rename tag',
+                    color: _mint,
+                    onPressed: widget.enabled
+                        ? () => widget.onEditTag(widget.selectedTag)
+                        : null,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                  ),
+                IconButton(
+                  tooltip: 'New tag',
+                  color: _mint,
+                  onPressed: widget.enabled
+                      ? () => widget.onEditTag(null)
                       : null,
+                  icon: const Icon(Icons.add),
                 ),
-                ...branch(null, 0),
               ],
             ),
-          ),
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.checklist),
-            title: const Text('Browse projects'),
-            onTap: widget.enabled ? widget.onBrowseProjects : null,
-          ),
-        ],
+            ListTile(
+              dense: true,
+              selected: widget.selectedTag == null && !widget.untaggedOnly,
+              title: const Text('All tags'),
+              onTap: widget.enabled ? () => widget.onTag(null) : null,
+            ),
+            ListTile(
+              key: const ValueKey('sidebar-untagged'),
+              dense: true,
+              selected: widget.untaggedOnly,
+              title: const Text('Untagged'),
+              onTap: widget.enabled
+                  ? () => widget.onTag(null, untagged: true)
+                  : null,
+            ),
+          ],
+        ),
       ),
-    );
+      SliverReorderableList(
+        onReorderItem: reorder,
+        itemCount: rows.length,
+        itemBuilder: (_, i) => tagRow(i),
+        proxyDecorator: (child, _, _) =>
+            Material(color: _background, elevation: 4, child: child),
+      ),
+    ];
   }
 
   List<({SidebarEntry entry, int depth})> visibleRows() {
@@ -274,6 +311,8 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
             widget.onNewFolder(entry.folder);
           case _Action.project:
             widget.onNewProject(entry.folder);
+          case _Action.delete:
+            widget.onDelete(entry);
           case _Action.rename:
             widget.onRename(entry);
           case _Action.folder:
@@ -318,6 +357,13 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
           value: _Action.down,
           enabled: index + 1 < siblings.length,
           child: const Text('Move down'),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: _Action.delete,
+          child: Text(
+            entry.folder != null ? 'Delete folder…' : 'Delete project…',
+          ),
         ),
       ],
     );
@@ -370,7 +416,7 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
           textColor: Colors.white70,
           iconColor: _mint,
           leading: folder == null
-              ? const Icon(Icons.checklist, size: 18)
+              ? ProjectOrderIcon(project!.completion.approach)
               : Tooltip(
                   message: '${closed ? 'Expand' : 'Collapse'} ${entry.name}',
                   child: Row(
@@ -439,169 +485,326 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
     final rows = visibleRows();
     return Material(
       color: _background,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 28, 14, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 0, 8),
-              child: Row(
-                children: [
-                  const Icon(Icons.waves_rounded, color: _mint, size: 27),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        'TheFlow',
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.7,
-                        ),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Quick Entry (⌘N)',
-                    icon: const Icon(Icons.post_add, color: _mint),
-                    onPressed: widget.enabled ? widget.onQuickEntry : null,
-                  ),
-                ],
-              ),
-            ),
-            ListTile(
-              dense: true,
-              enabled: widget.enabled,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-              selected: widget.selectedProject == Project.inbox.id,
-              selectedTileColor: _selection,
-              selectedColor: Colors.white,
-              textColor: Colors.white70,
-              iconColor: _mint,
-              leading: const Icon(Icons.inbox_outlined, size: 20),
-              title: const Text('Inbox'),
-              onTap: () => widget.onSelect(Project.inbox),
-            ),
-            LayoutBuilder(
-              builder: (context, constraints) => Wrap(
-                children: [
-                  for (final item in const [
-                    ('Available', Icons.task_alt),
-                    ('Tags', Icons.sell_outlined),
-                    ('Forecast', Icons.calendar_month_outlined),
-                    ('Flagged', Icons.outlined_flag),
-                    ('Search', Icons.search),
-                    ('History', Icons.history),
-                    ('Review', Icons.fact_check_outlined),
-                  ])
-                    SizedBox(
-                      width: constraints.maxWidth / 3,
-                      child: Tooltip(
-                        message: item.$1,
-                        child: InkWell(
-                          onTap: widget.enabled
-                              ? () => widget.onView(item.$1)
-                              : null,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 3),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  item.$2,
-                                  size: 18,
-                                  color: widget.view == item.$1
-                                      ? Colors.white
-                                      : _mint,
-                                ),
-                                Text(
-                                  item.$1,
+      child: ListTileTheme(
+        textColor: Colors.white70,
+        iconColor: _mint,
+        selectedColor: Colors.white,
+        selectedTileColor: _selection,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: CustomScrollView(
+                  key: PageStorageKey(widget.showTags ? 'tags' : 'projects'),
+                  primary: false,
+                  slivers: [
+                    const SliverToBoxAdapter(child: SizedBox(height: 18)),
+                    if (widget.showTags)
+                      ...tagBrowser()
+                    else ...[
+                      SliverToBoxAdapter(
+                        child: Row(
+                          children: [
+                            const Expanded(
+                              child: Padding(
+                                padding: EdgeInsets.only(left: 12),
+                                child: Text(
+                                  'Projects',
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    color: widget.view == item.$1
-                                        ? Colors.white
-                                        : _mint,
+                                    color: _mint,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
+                            IconButton(
+                              tooltip: 'New folder',
+                              color: _mint,
+                              icon: const Icon(
+                                Icons.create_new_folder_outlined,
+                                size: 19,
+                              ),
+                              onPressed: widget.canOrganize
+                                  ? () => widget.onNewFolder(null)
+                                  : null,
+                            ),
+                            IconButton(
+                              tooltip: 'New project',
+                              color: _mint,
+                              icon: const Icon(Icons.add, size: 19),
+                              onPressed: widget.enabled
+                                  ? () => widget.onNewProject(null)
+                                  : null,
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                ],
-              ),
-            ),
-            if (widget.view == 'Tags')
-              Expanded(child: tagBrowser())
-            else ...[
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Projects',
-                      style: TextStyle(
-                        color: _mint,
-                        fontWeight: FontWeight.w600,
+                      SliverList.builder(
+                        itemCount: rows.length,
+                        itemBuilder: (_, index) {
+                          final item = rows[index];
+                          return row(item.entry, item.depth);
+                        },
                       ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'New folder',
-                    color: _mint,
-                    icon: const Icon(
-                      Icons.create_new_folder_outlined,
-                      size: 19,
-                    ),
-                    onPressed: widget.canOrganize
-                        ? () => widget.onNewFolder(null)
-                        : null,
-                  ),
-                  IconButton(
-                    tooltip: 'New project',
-                    color: _mint,
-                    icon: const Icon(Icons.add, size: 19),
-                    onPressed: widget.enabled
-                        ? () => widget.onNewProject(null)
-                        : null,
-                  ),
-                ],
-              ),
-              Expanded(
-                child: ListView(
-                  children: [
-                    for (final item in rows) row(item.entry, item.depth),
+                    ],
+                    const SliverToBoxAdapter(child: SizedBox(height: 16)),
                   ],
                 ),
               ),
-            ],
-            if (dragging)
-              DragTarget<SidebarEntry>(
-                key: const ValueKey('sidebar-root-drop'),
-                onWillAcceptWithDetails: (details) =>
-                    canMove(details.data, null),
-                onAcceptWithDetails: (details) => widget.onMove(
-                  details.data,
-                  const SidebarDestination.inside(null),
-                  null,
-                ),
-                builder: (context, candidates, rejected) => Material(
-                  color: candidates.isEmpty ? _background : _selection,
-                  child: const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: Text(
-                      'Move to top level',
-                      style: TextStyle(color: _mint),
+              if (dragging)
+                DragTarget<SidebarEntry>(
+                  key: const ValueKey('sidebar-root-drop'),
+                  onWillAcceptWithDetails: (details) =>
+                      canMove(details.data, null),
+                  onAcceptWithDetails: (details) => widget.onMove(
+                    details.data,
+                    const SidebarDestination.inside(null),
+                    null,
+                  ),
+                  builder: (context, candidates, rejected) => Material(
+                    color: candidates.isEmpty ? _background : _selection,
+                    child: const Padding(
+                      padding: EdgeInsets.all(10),
+                      child: Text(
+                        'Move to top level',
+                        style: TextStyle(color: _mint),
+                      ),
                     ),
                   ),
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class PerspectiveRail extends StatelessWidget {
+  const PerspectiveRail({
+    super.key,
+    required this.view,
+    required this.enabled,
+    required this.nativeToolbar,
+    required this.onView,
+    required this.onQuickEntry,
+    required this.appearance,
+    required this.onAppearance,
+  });
+
+  static const width = 82.0;
+  final String? view;
+  final bool enabled, nativeToolbar;
+  final ValueChanged<String?> onView;
+  final VoidCallback onQuickEntry;
+  final ThemeMode appearance;
+  final ValueChanged<ThemeMode> onAppearance;
+
+  Widget _label(String label, IconData icon, {bool selected = false}) => Column(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 2,
+    children: [
+      Icon(icon, size: 28, color: selected ? Colors.white : _mint),
+      Text(
+        label,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 11,
+          color: selected ? Colors.white : Colors.white70,
+        ),
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: width,
+    child: Material(
+      color: const Color(0xff112e28),
+      child: ListView(
+        primary: false,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+        children: [
+          if (!nativeToolbar)
+            IconButton(
+              tooltip: 'Quick Entry (⌘N)',
+              icon: const Icon(Icons.add, color: _mint),
+              onPressed: enabled ? onQuickEntry : null,
+            ),
+          for (final (destination, label, icon) in [
+            (null, 'Inbox', Icons.inbox_outlined),
+            ('Projects', 'Projects', Icons.account_tree_outlined),
+            ('Available', 'Available', Icons.task_alt),
+            ('Tags', 'Tags', Icons.sell_outlined),
+            ('Forecast', 'Forecast', Icons.calendar_month_outlined),
+            ('Flagged', 'Flagged', Icons.outlined_flag),
+            ('History', 'History', Icons.history),
+            ('Review', 'Review', Icons.fact_check_outlined),
+            if (!nativeToolbar) ('Search', 'Search', Icons.search),
+          ])
+            ListTile(
+              key: ValueKey('perspective-$label'),
+              dense: true,
+              enabled: enabled,
+              minTileHeight: 50,
+              minVerticalPadding: 4,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 2),
+              selected: view == destination,
+              selectedTileColor: _selection,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+              title: _label(label, icon, selected: view == destination),
+              onTap: enabled ? () => onView(destination) : null,
+            ),
+          if (!nativeToolbar) ...[
+            const Divider(color: _selection),
+            PopupMenuButton<ThemeMode>(
+              tooltip: 'Appearance',
+              enabled: enabled,
+              onSelected: onAppearance,
+              itemBuilder: (_) => [
+                for (final mode in ThemeMode.values)
+                  CheckedPopupMenuItem(
+                    value: mode,
+                    checked: mode == appearance,
+                    child: Text(
+                      mode.name[0].toUpperCase() + mode.name.substring(1),
+                    ),
+                  ),
+              ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: _label('Appearance', Icons.brightness_6_outlined),
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+class ReviewSidebar extends StatelessWidget {
+  const ReviewSidebar({
+    super.key,
+    required this.reviews,
+    required this.selectedId,
+    required this.enabled,
+    required this.onSelect,
+  });
+
+  final List<ProjectReview> reviews;
+  final int? selectedId;
+  final bool enabled;
+  final ValueChanged<ProjectReview> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final due = reviews.where((review) => review.due);
+    final upcoming = reviews.where((review) => !review.due);
+    Widget row(ProjectReview review) => ListTile(
+      dense: true,
+      enabled: enabled,
+      selected: review.projectId == selectedId,
+      selectedTileColor: _selection,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      title: Text(review.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: review.due ? null : Text('Next ${review.next}'),
+      onTap: enabled ? () => onSelect(review) : null,
+    );
+    return Material(
+      color: _background,
+      child: ListTileTheme(
+        textColor: Colors.white70,
+        iconColor: _mint,
+        selectedColor: Colors.white,
+        child: ListView(
+          primary: false,
+          padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+              child: Text(
+                'Ready for review',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleSmall?.copyWith(color: _mint),
+              ),
+            ),
+            for (final review in due) row(review),
+            if (upcoming.isNotEmpty)
+              ExpansionTile(
+                key: const PageStorageKey('upcoming-reviews'),
+                title: const Text('Upcoming'),
+                initiallyExpanded: upcoming.any(
+                  (r) => r.projectId == selectedId,
+                ),
+                textColor: _mint,
+                collapsedTextColor: Colors.white70,
+                iconColor: _mint,
+                collapsedIconColor: _mint,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                children: [for (final review in upcoming) row(review)],
               ),
           ],
         ),
       ),
     );
   }
+}
+
+class SidebarDivider extends StatelessWidget {
+  const SidebarDivider({super.key, required this.onResize});
+
+  static const width = 8.0;
+  final ValueChanged<double> onResize;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Resize sidebar',
+    onIncrease: () => onResize(16),
+    onDecrease: () => onResize(-16),
+    child: Focus(
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          onResize(-16);
+        } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+          onResize(16);
+        } else {
+          return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      },
+      child: Builder(
+        builder: (context) => MouseRegion(
+          cursor: SystemMouseCursors.resizeLeftRight,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onHorizontalDragUpdate: (details) => onResize(details.delta.dx),
+            child: ColoredBox(
+              color: _background,
+              child: SizedBox(
+                width: width,
+                height: double.infinity,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: Focus.of(context).hasFocus ? _mint : _selection,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }

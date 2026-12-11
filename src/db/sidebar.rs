@@ -258,6 +258,15 @@ impl Db {
 }
 
 impl Db {
+    pub fn reorder_tag(&mut self, tag: i64, anchor: i64, after: bool) -> Result<()> {
+        let tx = super::journal::Write::begin(&mut self.conn)?;
+        tx.execute(
+            REORDER_TAG,
+            named_params! {":tag":tag,":anchor":anchor,":after":after},
+        )?;
+        tx.commit()
+    }
+
     pub fn move_tag(&mut self, tag: i64, parent: Option<i64>) -> Result<()> {
         let tx = super::journal::Write::begin(&mut self.conn)?;
         tx.query_row(

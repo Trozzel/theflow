@@ -1203,3 +1203,30 @@ fn editing_project_repetition_previews_and_copies_the_review_schedule() {
     assert!(db.undo().unwrap());
     assert_eq!(db.workspace_projects().unwrap()[0].0, id);
 }
+
+#[test]
+fn manual_tag_order_moves_branches_and_preserves_history() {
+    let mut db = Db::connect(":memory:").unwrap();
+    let a = db.create_context("Home", None).unwrap();
+    let b = db.create_context("Work", None).unwrap();
+    let c = db.create_context("Calls", Some(b)).unwrap();
+    let d = db.create_context("Desk", Some(b)).unwrap();
+    let order = |db: &Db| {
+        db.contexts()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    };
+    db.reorder_tag(d, c, false).unwrap();
+    db.reorder_tag(b, a, false).unwrap();
+    assert_eq!(order(&db), vec![b, d, c, a]);
+    assert!(db.undo().unwrap());
+    assert_eq!(order(&db), vec![a, b, d, c]);
+    assert!(db.redo().unwrap());
+    db.reorder_tag(c, a, true).unwrap();
+    assert_eq!(order(&db), vec![b, d, c, a]);
+    db.move_tag(d, None).unwrap();
+    let e = db.create_context("Archive", None).unwrap();
+    assert_eq!(order(&db), vec![b, c, a, d, e]);
+}

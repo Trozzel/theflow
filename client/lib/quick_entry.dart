@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'inbox_store.dart';
+import 'capture_field.dart';
 import 'planner_date_field.dart';
 
 class QuickEntry extends StatefulWidget {
@@ -17,16 +18,29 @@ class QuickEntry extends StatefulWidget {
 }
 
 class _QuickEntryState extends State<QuickEntry> {
-  String name = '', due = '', deferred = '';
+  final capture = CaptureDraft();
+  String due = '', deferred = '';
+  @override
+  void dispose() {
+    capture.text.dispose();
+    super.dispose();
+  }
+
   String? error;
-  int project = Project.inbox.id;
-  final tags = <int>{};
+
   bool saving = false;
   Future<void> save() async {
-    if (name.trim().isEmpty || saving) return;
+    if (capture.text.text.trim().isEmpty || saving) return;
     setState(() => saving = true);
     try {
-      await widget.store.quickEntry(name.trim(), project, due, deferred, tags);
+      await capture.save(
+        widget.store,
+        widget.projects,
+        widget.tags,
+        Project.inbox.id,
+        due: due,
+        deferred: deferred,
+      );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted)
@@ -50,21 +64,30 @@ class _QuickEntryState extends State<QuickEntry> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 12,
             children: [
-              TextField(
-                autofocus: true,
+              CaptureField(
+                draft: capture,
+                projects: widget.projects,
+                tags: widget.tags,
                 enabled: !saving,
-                decoration: const InputDecoration(labelText: 'Task name'),
-                onChanged: (s) => setState(() => name = s),
-                onSubmitted: (_) => save(),
+                autofocus: true,
+                showAssignments: false,
+                decoration: const InputDecoration(
+                  labelText: 'Task name',
+                  hintText: 'Task name, #tag, @project',
+                ),
+                onChanged: () => setState(() {}),
+                onSubmit: save,
               ),
               DropdownButton<int>(
-                value: project,
+                value: capture.project ?? Project.inbox.id,
                 isExpanded: true,
                 items: [
                   for (final p in widget.projects)
                     DropdownMenuItem(value: p.id, child: Text(p.name)),
                 ],
-                onChanged: saving ? null : (p) => setState(() => project = p!),
+                onChanged: saving
+                    ? null
+                    : (p) => setState(() => capture.project = p!),
               ),
               PlannerDateField(
                 label: 'Due',
@@ -86,11 +109,13 @@ class _QuickEntryState extends State<QuickEntry> {
                     for (final t in widget.tags.entries)
                       FilterChip(
                         label: Text(t.value),
-                        selected: tags.contains(t.key),
+                        selected: capture.tags.contains(t.key),
                         onSelected: saving
                             ? null
                             : (on) => setState(
-                                () => on ? tags.add(t.key) : tags.remove(t.key),
+                                () => on
+                                    ? capture.tags.add(t.key)
+                                    : capture.tags.remove(t.key),
                               ),
                       ),
                   ],
@@ -110,7 +135,7 @@ class _QuickEntryState extends State<QuickEntry> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: saving || name.trim().isEmpty ? null : save,
+          onPressed: saving || capture.text.text.trim().isEmpty ? null : save,
           child: const Text('Create'),
         ),
       ],

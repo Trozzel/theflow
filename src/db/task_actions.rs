@@ -603,6 +603,18 @@ impl Db {
         [due, deferred]: [TaskDateEdit; 2],
         zone: chrono_tz::Tz,
     ) -> EditResult<i64> {
+        self.quick_entry_with_tags(name, project, tags, Vec::new(), [due, deferred], zone)
+    }
+
+    pub fn quick_entry_with_tags(
+        &mut self,
+        name: &str,
+        project: i64,
+        tags: Vec<i64>,
+        new_tags: Vec<String>,
+        [due, deferred]: [TaskDateEdit; 2],
+        zone: chrono_tz::Tz,
+    ) -> EditResult<i64> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Enter a task name.".into());
@@ -622,6 +634,31 @@ impl Db {
                 "UPDATE tasks SET [deferred]=? WHERE uniqueId=?",
                 params![date.to_rfc3339(), id],
             )?;
+        }
+        let mut tags: std::collections::BTreeSet<_> = tags.into_iter().collect();
+        for name in new_tags {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("Enter a tag name.".into());
+            }
+            let mut matches=tx.prepare("SELECT uniqueId FROM visible_contexts WHERE parentId IS NULL AND lower(name)=lower(?) ORDER BY uniqueId LIMIT 2")?;
+            let ids = matches
+                .query_map([name], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>>>()?;
+            let id = match ids.as_slice() {
+                [] => tx.query_row(
+                    CREATE_CONTEXT,
+                    named_params! {":name":name,":parent_id":None::<i64>},
+                    |row| row.get(0),
+                )?,
+                [id] => *id,
+                _ => {
+                    return Err(
+                        format!("Multiple tags named {name}. Choose one from the list.").into(),
+                    );
+                }
+            };
+            tags.insert(id);
         }
         for tag in tags {
             tx.execute(

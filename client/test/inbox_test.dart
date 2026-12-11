@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:theflow/inbox_store.dart';
 import 'package:theflow/main.dart';
+import 'package:theflow/workspace_sidebar.dart';
 
 void main() {
   LiveTestWidgetsFlutterBinding();
@@ -53,6 +54,7 @@ void verifyInboxWorkflow() {
     final dir = await Directory.systemTemp.createTemp('theflow-project-');
     addTearDown(() => dir.delete(recursive: true));
     final path = dir.uri.resolve('tasks.sqlite').toFilePath();
+    await tester.binding.setSurfaceSize(const Size(800, 760));
     Future<void> open() async {
       await tester.pumpWidget(
         MaterialApp(
@@ -77,6 +79,7 @@ void verifyInboxWorkflow() {
 
     await open();
     await add('Review notes');
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
     await tap(find.byTooltip('New project'));
     await tester.enterText(find.byType(TextField).last, 'Research');
     await tap(find.text('Create'));
@@ -91,11 +94,11 @@ void verifyInboxWorkflow() {
     await tap(find.text('Move to project…'));
     await tap(find.widgetWithText(SimpleDialogOption, 'Research'));
     expect(find.text('Review notes'), findsNothing);
-    await tap(find.text('Research'));
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
     await tap(find.byTooltip('Actions for Review notes'));
     await tap(find.text('Move up'));
     await open();
-    await tap(find.text('Research'));
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
     expect(
       tester.getTopLeft(find.text('Review notes')).dy,
       lessThan(tester.getTopLeft(find.text('Draft outline')).dy),
@@ -132,6 +135,7 @@ void verifyInboxWorkflow() {
 
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1200, 760);
+    await tester.binding.setSurfaceSize(const Size(1200, 760));
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     await open();
@@ -268,6 +272,7 @@ void verifyInboxWorkflow() {
       await db.capture('Send invitations', project.id);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1160, 840);
+      await tester.binding.setSurfaceSize(const Size(1160, 840));
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       await tester.pumpWidget(
@@ -282,11 +287,18 @@ void verifyInboxWorkflow() {
         await tester.pumpAndSettle();
       }
 
-      await tap(find.widgetWithText(ListTile, 'Wedding'));
+      await tap(find.byKey(const ValueKey('perspective-Projects')));
       await tap(find.byTooltip('Project settings'));
       await tap(find.text('Parallel'));
       await tap(find.text('Sequential'));
       await tap(find.text('Save'));
+      expect(
+        find.descendant(
+          of: find.widgetWithText(ListTile, 'Wedding'),
+          matching: find.byTooltip('Sequential project'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Blocked by Book venue'), findsOneWidget);
       await tap(find.byTooltip('Back to tasks'));
       await tap(find.byTooltip('Complete Book venue'));
@@ -370,26 +382,35 @@ void verifyInboxWorkflow() {
       MaterialApp(home: Inbox(openStore: () async => db)),
     );
     await tester.pumpAndSettle();
+    final sidebar = find.byType(WorkspaceSidebar);
+    Future<void> tapSidebar(Finder finder) async {
+      await tester.scrollUntilVisible(
+        finder,
+        80,
+        scrollable: find.descendant(
+          of: sidebar,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
     Future<void> view(String name) async {
-      if (find.byTooltip(name).evaluate().isEmpty) {
-        await tester.tap(find.byTooltip('Projects'));
-        await tester.pumpAndSettle();
-      }
-      await tester.tap(find.byTooltip(name));
+      await tester.tap(find.byKey(ValueKey('perspective-$name')));
       await tester.pumpAndSettle();
     }
 
     await view('Available');
     expect(find.text('Pick up order'), findsOneWidget);
     await view('Tags');
-    await tester.tap(find.byKey(const ValueKey('sidebar-untagged')));
-    await tester.pumpAndSettle();
+    await tapSidebar(find.byKey(const ValueKey('sidebar-untagged')));
     expect(find.text('Pick up order'), findsNothing);
     expect(find.text('Call the dentist'), findsOneWidget);
     final tag = tags.keys.firstWhere((id) => tags[id] == 'Errands');
     expect(tags.values, isNot(contains('Inbox')));
-    await tester.tap(find.byKey(ValueKey('sidebar-tag-$tag')));
-    await tester.pumpAndSettle();
+    await tapSidebar(find.byKey(ValueKey('sidebar-tag-$tag')));
     expect(find.text('Pick up order'), findsOneWidget);
     expect(find.text('Call the dentist'), findsNothing);
     await view('Forecast');
@@ -432,9 +453,10 @@ void verifyInboxWorkflow() {
     }
 
     Future<void> navigate(String view) async {
-      if (find.byTooltip(view).evaluate().isEmpty)
-        await tap(find.byTooltip('Projects'));
-      await tap(find.byTooltip(view));
+      final destination = find.byKey(ValueKey('perspective-$view'));
+      if (destination.evaluate().isEmpty)
+        await tap(find.byTooltip('Navigation'));
+      await tap(destination);
     }
 
     Finder field(String label) => find.byWidgetPredicate(
@@ -515,7 +537,7 @@ void verifyInboxWorkflow() {
     Finder field(String label) => find.byWidgetPredicate(
       (w) => w is TextField && w.decoration?.labelText == label,
     );
-    await tap(find.widgetWithText(ListTile, 'Kitchen'));
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
     await tap(find.byTooltip('Project settings'));
     await tester.enterText(field('Project name'), 'Evening');
     await tester.enterText(field('Due'), '2099-01-03 09:30');
@@ -643,6 +665,7 @@ void verifyInboxWorkflow() {
     await db.createProject('Wedding');
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1160, 840);
+    await tester.binding.setSurfaceSize(const Size(1160, 840));
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
 
@@ -657,6 +680,7 @@ void verifyInboxWorkflow() {
 
     Future<void> tap(Finder child) async {
       await tester.ensureVisible(child);
+      await tester.pumpAndSettle();
       await tester.tap(child);
       await tester.pumpAndSettle();
     }
@@ -679,9 +703,13 @@ void verifyInboxWorkflow() {
     Future<SidebarEntry> entry(String name) async =>
         (await db.sidebar()).singleWhere((entry) => entry.name == name);
     Future<void> drag(String source, String key) async {
-      await tester.ensureVisible(find.text(source, skipOffstage: false));
+      final row = find.descendant(
+        of: find.byType(WorkspaceSidebar),
+        matching: find.text(source),
+      );
+      await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      final origin = tester.getCenter(find.text(source));
+      final origin = tester.getCenter(row);
       final gesture = await tester.startGesture(
         origin,
         kind: PointerDeviceKind.mouse,
@@ -700,6 +728,7 @@ void verifyInboxWorkflow() {
     }
 
     await open();
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
     await tap(find.byTooltip('New folder'));
     await typeName('Folder name', 'Work');
     Finder iconInRow(String name, IconData icon) => find.descendant(
@@ -707,7 +736,13 @@ void verifyInboxWorkflow() {
       matching: find.byIcon(icon),
     );
     expect(iconInRow('Work', Icons.folder_open_outlined), findsOneWidget);
-    expect(iconInRow('Wedding', Icons.checklist), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Wedding'),
+        matching: find.byTooltip('Parallel project'),
+      ),
+      findsOneWidget,
+    );
     await tap(find.byTooltip('Organize Work'));
     await tap(find.text('New subfolder…'));
     await typeName('Folder name', 'Calendar');
@@ -743,11 +778,27 @@ void verifyInboxWorkflow() {
     await tap(find.byTooltip('Undo'));
     expect((await entry('Wedding')).path, 'Work / Events / Wedding');
 
+    final wedding = find.widgetWithText(ListTile, 'Wedding');
+    Future<void> revealWedding() async {
+      await tester.scrollUntilVisible(
+        wedding,
+        90,
+        scrollable: find.descendant(
+          of: find.byType(WorkspaceSidebar),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
     await open();
-    expect(find.widgetWithText(ListTile, 'Wedding'), findsOneWidget);
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
+    await revealWedding();
+    expect(wedding.hitTestable(), findsOneWidget);
     await tap(find.byTooltip('Collapse Work'));
     expect(iconInRow('Work', Icons.folder_outlined), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'Wedding'), findsNothing);
+    await tap(find.byKey(const ValueKey('perspective-Inbox')));
     await tester.enterText(find.byType(TextField), 'Move me');
     await tap(find.text('Add'));
     await tap(find.byTooltip('Actions for Move me'));
@@ -760,9 +811,11 @@ void verifyInboxWorkflow() {
 
     tester.view.physicalSize = const Size(580, 780);
     await tester.pumpAndSettle();
-    await tap(find.byTooltip('Projects'));
+    await tap(find.byTooltip('Navigation'));
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
     await tap(find.byTooltip('Expand Work'));
-    await tap(find.widgetWithText(ListTile, 'Wedding'));
+    await revealWedding();
+    await tap(wedding);
     expect(find.text('Move me'), findsOneWidget);
   });
 }

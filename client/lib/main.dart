@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'inbox_store.dart';
+import 'project_order_icon.dart';
 import 'row_menu.dart';
 import 'quick_entry.dart';
+import 'capture_field.dart';
 import 'completion_inspector.dart';
 import 'task_inspector.dart';
 import 'inline_task_name.dart';
@@ -13,15 +16,39 @@ import 'workspace_sidebar.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(
-    MaterialApp(
-      title: 'TheFlow',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: _pine, surface: _paper),
-        scaffoldBackgroundColor: _paper,
+  runApp(const TheFlowApp());
+}
+
+class TheFlowApp extends StatefulWidget {
+  const TheFlowApp({super.key, this.openDatabase = openStore});
+  final Future<InboxStore> Function() openDatabase;
+  @override
+  State<TheFlowApp> createState() => _TheFlowAppState();
+}
+
+class _TheFlowAppState extends State<TheFlowApp> {
+  ThemeMode mode = ThemeMode.system;
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'TheFlow',
+    debugShowCheckedModeBanner: false,
+    themeMode: mode,
+    theme: ThemeData(
+      colorScheme: ColorScheme.fromSeed(seedColor: _pine, surface: _paper),
+      scaffoldBackgroundColor: _paper,
+    ),
+    darkTheme: ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xff94cfad),
+        brightness: Brightness.dark,
+        surface: const Color(0xff15231f),
       ),
-      home: Inbox(openStore: openStore),
+    ),
+    home: Inbox(
+      openStore: widget.openDatabase,
+      onAppearance: (value) {
+        if (value != mode) setState(() => mode = value);
+      },
     ),
   );
 }
@@ -34,10 +61,14 @@ Future<InboxStore> openStore() async {
 
 const _pine = Color(0xff245647);
 const _paper = Color(0xfffaf9f5);
-const _rail = Color(0xff183a32);
+const _inspectorWidth = 320.0;
+const _minSidebarWidth = 180.0;
+const _maxSidebarWidth = 420.0;
+const _minTaskPaneWidth = 400.0;
 
 class Inbox extends StatefulWidget {
-  const Inbox({super.key, required this.openStore});
+  const Inbox({super.key, required this.openStore, this.onAppearance});
+  final ValueChanged<ThemeMode>? onAppearance;
   final Future<InboxStore> Function() openStore;
 
   @override
@@ -45,8 +76,44 @@ class Inbox extends StatefulWidget {
 }
 
 class _InboxState extends State<Inbox> {
+  double sidebarWidth = 216;
+  ThemeMode appearance = ThemeMode.system;
+  bool appearanceLoaded = false;
+  bool nativeToolbar = false;
+  static const windowToolbar = MethodChannel('theflow/window_toolbar');
+
+  Future<void> configureToolbar() async {
+    try {
+      final available = await windowToolbar.invokeMethod<bool>(
+        'configure',
+        appearance.name,
+      );
+      if (mounted && available == true && !nativeToolbar)
+        setState(() => nativeToolbar = true);
+    } on MissingPluginException {
+      // Platforms without a window toolbar use the sidebar controls.
+    }
+  }
+
+  Future<void> handleToolbar(MethodCall call) async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    switch (call.method) {
+      case 'newTask':
+        await quickEntry();
+      case 'search':
+        await selectView('Search');
+      case 'selectAppearance':
+        await setAppearance(ThemeMode.values.byName(call.arguments as String));
+    }
+  }
+
+  final rowKeys = <String, GlobalKey>{};
+  String? selectedRow, selectedTaskId;
+  final projectSettingsFocus = FocusNode();
+  ColorScheme get colors => Theme.of(context).colorScheme;
   String? view;
-  List<Map<String, dynamic>> reviews = [];
+  List<ProjectReview> reviews = [];
+  int? reviewProjectId;
   List<WorkspaceTag> tagList = [];
   Map<int, String> tags = {};
   int? tagFilter;
@@ -58,18 +125,31 @@ class _InboxState extends State<Inbox> {
   final searchFocus = FocusNode();
   bool searchPending = false;
   Timer? clock;
-  final name = TextEditingController();
+  final captureDraft = CaptureDraft();
   InboxStore? store;
   List<InboxTask> tasks = [];
-  Project selected = Project.inbox;
+  Project? selectedProject;
   List<SidebarEntry> sidebarEntries = [];
   final collapsedFolders = <int>{};
+  final collapsedTags = <int>{};
 
   List<Project> get projects => [
     Project.inbox,
     for (final entry in sidebarEntries)
       if (entry.project case final project?) project,
   ];
+
+  Project? get outlineProject => switch (view) {
+    null => Project.inbox,
+    'Projects' => selectedProject,
+    'Review' => projects.where((p) => p.id == reviewProjectId).firstOrNull,
+    _ => null,
+  };
+  bool get hasListPane =>
+      view == 'Projects' || view == 'Tags' || view == 'Review';
+
+  List<ProjectReview> get dueReviews => reviews.where((r) => r.due).toList();
+
   TaskDraft? draft;
   ProjectDraft? projectDraft;
   final collapsed = <String>{};
@@ -108,17 +188,20 @@ class _InboxState extends State<Inbox> {
   @override
   void initState() {
     super.initState();
+    windowToolbar.setMethodCallHandler(handleToolbar);
     lifecycle;
     refresh();
   }
 
   @override
   void dispose() {
+    windowToolbar.setMethodCallHandler(null);
     clock?.cancel();
     lifecycle.dispose();
     searchText.dispose();
     searchFocus.dispose();
-    name.dispose();
+    projectSettingsFocus.dispose();
+    captureDraft.text.dispose();
     super.dispose();
   }
 
@@ -130,31 +213,52 @@ class _InboxState extends State<Inbox> {
     });
     try {
       final db = store ??= await widget.openStore();
+      if (!appearanceLoaded) {
+        final stored = ThemeMode.values.byName(await db.appearance());
+        if (!mounted) return;
+        appearance = stored;
+        appearanceLoaded = true;
+        widget.onAppearance?.call(stored);
+        await configureToolbar();
+      }
       if (action != null) await action(db);
       final updatedTags = await db.listTags();
       final entries = await db.sidebar();
+      final workspaceProjects = entries
+          .map((entry) => entry.project)
+          .whereType<Project>();
       final project =
-          entries
-              .where((entry) => entry.project?.id == selected.id)
-              .firstOrNull
-              ?.project ??
-          Project.inbox;
+          workspaceProjects
+              .where((p) => p.id == selectedProject?.id)
+              .firstOrNull ??
+          workspaceProjects.firstOrNull;
       final query = searchText.text;
       final updatedHistory = view == 'History'
           ? await db.history()
           : const <HistoryTask>[];
       final reviewRows = view == 'Review'
           ? await db.reviews()
-          : <Map<String, dynamic>>[];
-      final updated = view == 'History' || view == 'Review'
-          ? const <InboxTask>[]
-          : view == null
-          ? await db.list(project.id)
-          : await db.planning(
-              view!.toLowerCase(),
-              week: forecastWeek,
-              query: query,
-            );
+          : const <ProjectReview>[];
+      final review =
+          reviewRows.where((r) => r.projectId == reviewProjectId).firstOrNull ??
+          reviewRows.where((r) => r.due).firstOrNull;
+      final outline = switch (view) {
+        null => Project.inbox,
+        'Projects' => project,
+        'Review' =>
+          workspaceProjects.where((p) => p.id == review?.projectId).firstOrNull,
+        _ => null,
+      };
+      final updated = switch (view) {
+        null || 'Projects' || 'Review' =>
+          outline == null ? const <InboxTask>[] : await db.list(outline.id),
+        'History' => const <InboxTask>[],
+        final value => await db.planning(
+          value.toLowerCase(),
+          week: forecastWeek,
+          query: query,
+        ),
+      };
       final redoAvailable = await db.canRedo();
       final undoAvailable = await db.canUndo();
       if (mounted)
@@ -168,13 +272,14 @@ class _InboxState extends State<Inbox> {
           }
           final settings = projectDraft;
           if (settings != null && !settings.dirty) {
-            projectDraft = project.id == settings.project.id
-                ? ProjectDraft(project)
+            projectDraft = outline != null && outline.id == settings.project.id
+                ? ProjectDraft(outline)
                 : null;
           }
           history = updatedHistory;
           reviews = reviewRows;
-          selected = project;
+          selectedProject = project;
+          reviewProjectId = review?.projectId;
           canUndo = undoAvailable;
           canRedo = redoAvailable;
           tagList = updatedTags;
@@ -182,6 +287,9 @@ class _InboxState extends State<Inbox> {
           if (!tags.containsKey(tagFilter)) tagFilter = null;
           tasks = view == 'Search' && query != searchText.text ? [] : updated;
           sidebarEntries = entries;
+          rowKeys.removeWhere(
+            (id, key) => key.currentContext == null && id != selectedRow,
+          );
         });
     } catch (e) {
       if (mounted)
@@ -209,11 +317,12 @@ class _InboxState extends State<Inbox> {
   }
 
   void capture() {
-    final text = name.text.trim();
-    if (text.isEmpty) return;
+    final text = captureDraft.text.text.trim();
+    final project = outlineProject;
+    if (text.isEmpty || project == null) return;
     refresh((db) async {
-      await db.capture(text, selected.id);
-      if (mounted) name.clear();
+      await captureDraft.save(db, projects, tags, project.id);
+      if (mounted) captureDraft.clear();
     });
   }
 
@@ -238,6 +347,40 @@ class _InboxState extends State<Inbox> {
         false;
   }
 
+  Widget inspectable(InboxTask task, String row, Widget child) {
+    if (!task.active) return child;
+    final key = rowKeys.putIfAbsent(row, () => GlobalKey());
+    void remember() {
+      selectedRow = row;
+      selectedTaskId = task.id;
+    }
+
+    return Focus(
+      skipTraversal: true,
+      onFocusChange: (focused) {
+        if (focused) remember();
+      },
+      child: Listener(key: key, onPointerDown: (_) => remember(), child: child),
+    );
+  }
+
+  void toggleDetails() {
+    if (busy || ModalRoute.of(context)?.isCurrent != true) return;
+    if (draft != null || projectDraft != null) {
+      closeInspector();
+      return;
+    }
+    final task = tasks
+        .where((t) => t.id == selectedTaskId && t.active)
+        .firstOrNull;
+    if (task != null && rowKeys[selectedRow]?.currentContext != null) {
+      selectTask(task);
+    } else if (outlineProject case final project?
+        when project.id != Project.inbox.id) {
+      openProjectInspector();
+    }
+  }
+
   Future<void> selectTask(InboxTask task) async {
     if (busy || draft?.task.id == task.id || !await allowDiscard() || !mounted)
       return;
@@ -251,10 +394,20 @@ class _InboxState extends State<Inbox> {
 
   Future<void> closeInspector() async {
     if (busy || !await allowDiscard() || !mounted) return;
+    final wasProject = projectDraft != null;
     setState(() {
       draft = null;
       projectDraft = null;
       error = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final row = rowKeys[selectedRow]?.currentContext;
+      if (wasProject) {
+        projectSettingsFocus.requestFocus();
+      } else if (row != null) {
+        Focus.of(row).requestFocus();
+      }
     });
   }
 
@@ -282,17 +435,50 @@ class _InboxState extends State<Inbox> {
   }
 
   Future<void> openProjectInspector() async {
+    final project = outlineProject;
     if (busy ||
-        selected.id == 1 ||
+        project == null ||
+        project.id == Project.inbox.id ||
         projectDraft != null ||
         !await allowDiscard() ||
         !mounted)
       return;
     setState(() {
       draft = null;
-      projectDraft = ProjectDraft(selected);
+      selectedRow = null;
+      selectedTaskId = null;
+      projectDraft = ProjectDraft(project);
       error = null;
     });
+  }
+
+  Future<void> deleteSidebarEntry(SidebarEntry entry) async {
+    if (busy || hasUnsavedChanges) return;
+    final folder = entry.folder != null;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Delete “${entry.name}”?'),
+        content: Text(
+          folder
+              ? 'This deletes the folder and all its subfolders, projects, and tasks. You can undo this deletion.'
+              : 'This deletes the project and all its tasks, including completed and dropped tasks. You can undo this deletion.',
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(folder ? 'Delete folder' : 'Delete project'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted)
+      await refresh((db) => db.deleteSidebarEntry(entry));
   }
 
   Future<void> deleteTask(String id, String name) async {
@@ -433,23 +619,6 @@ class _InboxState extends State<Inbox> {
     });
   }
 
-  Future<void> selectProject(Project project) async {
-    if (busy ||
-        (view == null && project.id == selected.id) ||
-        !await allowDiscard() ||
-        !mounted)
-      return;
-    refresh((_) async {
-      draft = null;
-      projectDraft = null;
-      view = null;
-      clock?.cancel();
-      selected = project;
-      tasks = [];
-      name.clear();
-    });
-  }
-
   Future<String?> askName(
     String title,
     String label, {
@@ -490,14 +659,16 @@ class _InboxState extends State<Inbox> {
     final title = await askName('New project', 'Project name');
     if (title == null || !mounted) return;
     await refresh((db) async {
-      view = null;
+      selectedRow = null;
+      selectedTaskId = null;
+      view = 'Projects';
       clock?.cancel();
-      selected = await db.createProject(title, parent);
+      selectedProject = await db.createProject(title, parent);
       collapsedFolders.remove(parent);
       projectDraft = null;
       draft = null;
       tasks = [];
-      name.clear();
+      captureDraft.clear();
     });
   }
 
@@ -542,7 +713,7 @@ class _InboxState extends State<Inbox> {
       builder: (dialog) => SimpleDialog(
         title: const Text('Move to project'),
         children: [
-          for (final p in projects.where((p) => p.id != selected.id))
+          for (final p in projects.where((p) => p.id != task.project))
             SimpleDialogOption(
               onPressed: () => Navigator.pop(dialog, p),
               child: Text(
@@ -589,7 +760,7 @@ class _InboxState extends State<Inbox> {
     );
     if (result == null || !mounted) return;
     await refresh((db) async {
-      await db.capture(result, selected.id, parent.key);
+      await db.capture(result, parent.project, parent.key);
       collapsed.remove(parent.id);
     });
   }
@@ -630,7 +801,7 @@ class _InboxState extends State<Inbox> {
     );
     if (destination == null || !mounted) return;
     await refresh((db) async {
-      await db.move(task, selected.id, null, destination.key);
+      await db.move(task, task.project, null, destination.key);
       collapsed.remove(destination.id);
     });
   }
@@ -640,7 +811,7 @@ class _InboxState extends State<Inbox> {
 
   void reorder(InboxTask task, InboxTask target) {
     if (busy || hasUnsavedChanges || task.id == target.id) return;
-    refresh((db) => db.move(task, selected.id, target.position, task.parent));
+    refresh((db) => db.move(task, task.project, target.position, task.parent));
   }
 
   void reorderOutline(
@@ -658,63 +829,125 @@ class _InboxState extends State<Inbox> {
     reorder(task, group[position.clamp(0, group.length - 1)]);
   }
 
-  Future<void> selectView(String value) async {
-    if (busy || !await allowDiscard() || !mounted) return;
+  Future<void> selectView(String? value, {Project? project}) async {
+    if (busy ||
+        (value == view &&
+            value != 'Search' &&
+            (project == null || project.id == selectedProject?.id)) ||
+        !await allowDiscard() ||
+        !mounted) {
+      return;
+    }
     await refresh((_) async {
       tasks = [];
       history = [];
+      selectedRow = null;
+      selectedTaskId = null;
       view = value;
+      if (project != null) selectedProject = project;
+      captureDraft.clear();
       forecastWeek = 0;
       draft = null;
       projectDraft = null;
       clock?.cancel();
-      clock = Timer.periodic(const Duration(seconds: 30), (_) {
-        if (!busy && !hasUnsavedChanges) refresh();
-      });
+      if (value != null && value != 'Projects')
+        clock = Timer.periodic(const Duration(seconds: 30), (_) {
+          if (!busy && !hasUnsavedChanges) refresh();
+        });
     });
     if (mounted && value == 'Search') searchFocus.requestFocus();
   }
 
-  Widget sidebar(BuildContext context, bool compact) => WorkspaceSidebar(
+  Future<void> setAppearance(ThemeMode mode) async {
+    if (busy || store == null) return;
+    try {
+      await store!.setAppearance(mode.name);
+      if (!mounted) return;
+      setState(() => appearance = mode);
+      widget.onAppearance?.call(mode);
+      if (nativeToolbar) await configureToolbar();
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    }
+  }
+
+  Widget perspectiveRail(BuildContext context, {required bool drawer}) =>
+      PerspectiveRail(
+        view: view,
+        enabled: !busy && store != null,
+        nativeToolbar: nativeToolbar,
+        appearance: appearance,
+        onAppearance: setAppearance,
+        onQuickEntry: () {
+          if (drawer) Navigator.pop(context);
+          quickEntry();
+        },
+        onView: (value) {
+          if (drawer &&
+              value != 'Projects' &&
+              value != 'Tags' &&
+              value != 'Review') {
+            Navigator.pop(context);
+          }
+          selectView(value);
+        },
+      );
+
+  Widget listPane(BuildContext context, {required bool drawer}) {
+    if (view == 'Review') {
+      return ReviewSidebar(
+        reviews: reviews,
+        selectedId: reviewProjectId,
+        enabled: !busy && store != null,
+        onSelect: (review) {
+          if (drawer) Navigator.pop(context);
+          selectReview(review);
+        },
+      );
+    }
+    return sidebar(context, drawer);
+  }
+
+  Widget sidebar(BuildContext context, bool drawer) => WorkspaceSidebar(
     entries: sidebarEntries,
+    showTags: view == 'Tags',
     tags: tagList,
     selectedTag: tagFilter,
     untaggedOnly: untaggedOnly,
     onEditTag: editTag,
-    onQuickEntry: quickEntry,
     onTagAction: tagAction,
-    onBrowseProjects: () {
-      if (compact) Navigator.pop(context);
-      selectProject(selected);
-    },
+    onReorderTag: (tag, anchor, after) =>
+        refresh((db) => db.reorderTag(tag, anchor, after)),
+    collapsedTags: collapsedTags,
+    onToggleTag: (id) => setState(() {
+      if (!collapsedTags.remove(id)) collapsedTags.add(id);
+    }),
     onTag: (id, {untagged = false}) async {
       if (busy || !await allowDiscard() || !mounted) return;
-      if (compact && context.mounted) Navigator.pop(context);
+      if (drawer && context.mounted) Navigator.pop(context);
       setState(() {
+        selectedRow = null;
+        selectedTaskId = null;
         tagFilter = id;
         untaggedOnly = untagged;
         draft = null;
       });
     },
-    selectedProject: view == null ? selected.id : -1,
-    view: view,
-    onView: (value) async {
-      if (compact) Navigator.pop(context);
-      await selectView(value);
-    },
+    selectedProject: selectedProject?.id ?? -1,
     collapsed: collapsedFolders,
     enabled: !busy && store != null,
     canOrganize: !busy && store != null && !hasUnsavedChanges,
     onSelect: (project) {
-      if (compact) Navigator.pop(context);
-      selectProject(project);
+      if (drawer) Navigator.pop(context);
+      selectView('Projects', project: project);
     },
     onNewFolder: newFolder,
     onNewProject: (parent) {
-      if (compact) Navigator.pop(context);
+      if (drawer) Navigator.pop(context);
       newProject(parent);
     },
     onRename: renameFolder,
+    onDelete: deleteSidebarEntry,
     onToggle: (folder) => setState(() {
       if (!collapsedFolders.remove(folder)) collapsedFolders.add(folder);
     }),
@@ -804,70 +1037,74 @@ class _InboxState extends State<Inbox> {
     return RowMenu(
       key: ValueKey(task.id),
       menu: menu,
-      child: ListTile(
-        onTap: !busy && task.active ? () => selectTask(task) : null,
-        selected: draft?.task.id == task.id,
-        subtitle: details.isEmpty ? null : Text(details.join(' · ')),
-        contentPadding: EdgeInsets.only(
-          left: 8 + depth.clamp(0, 5) * 14,
-          right: 8,
-        ),
-        leading: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (hasChildren)
+      child: inspectable(
+        task,
+        task.id,
+        ListTile(
+          onTap: !busy && task.active ? () => selectTask(task) : null,
+          selected: draft?.task.id == task.id,
+          subtitle: details.isEmpty ? null : Text(details.join(' · ')),
+          contentPadding: EdgeInsets.only(
+            left: 8 + depth.clamp(0, 5) * 14,
+            right: 8,
+          ),
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasChildren)
+                IconButton(
+                  tooltip:
+                      '${collapsed.contains(task.id) ? 'Expand' : 'Collapse'} ${task.name}',
+                  onPressed: () => setState(() {
+                    if (!collapsed.remove(task.id)) collapsed.add(task.id);
+                  }),
+                  icon: Icon(
+                    collapsed.contains(task.id)
+                        ? Icons.chevron_right
+                        : Icons.expand_more,
+                    size: 19,
+                  ),
+                )
+              else
+                const SizedBox(width: 40),
               IconButton(
-                tooltip:
-                    '${collapsed.contains(task.id) ? 'Expand' : 'Collapse'} ${task.name}',
-                onPressed: () => setState(() {
-                  if (!collapsed.remove(task.id)) collapsed.add(task.id);
-                }),
+                tooltip: 'Complete ${task.name}',
+                color: colors.primary,
+                onPressed: canChange && !task.hasActiveChildren
+                    ? () => refresh((db) => db.complete(task.id))
+                    : null,
                 icon: Icon(
-                  collapsed.contains(task.id)
-                      ? Icons.chevron_right
-                      : Icons.expand_more,
-                  size: 19,
+                  task.active
+                      ? Icons.radio_button_unchecked
+                      : Icons.check_circle_outline,
+                  size: 21,
                 ),
-              )
-            else
-              const SizedBox(width: 40),
-            IconButton(
-              tooltip: 'Complete ${task.name}',
-              color: _pine,
-              onPressed: canChange && !task.hasActiveChildren
-                  ? () => refresh((db) => db.complete(task.id))
-                  : null,
-              icon: Icon(
-                task.active
-                    ? Icons.radio_button_unchecked
-                    : Icons.check_circle_outline,
-                size: 21,
               ),
-            ),
-          ],
-        ),
-        title: taskTitle(task),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (task.active) flagButton(task),
-            menu,
-            ReorderableDragStartListener(
-              index: index,
-              enabled: canChange && group.length > 1,
-              child: const MouseRegion(
-                cursor: SystemMouseCursors.grab,
-                child: Padding(
-                  padding: EdgeInsets.all(6),
-                  child: Icon(
-                    Icons.drag_indicator,
-                    size: 18,
-                    color: Colors.black38,
+            ],
+          ),
+          title: taskTitle(task),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (task.active) flagButton(task),
+              menu,
+              ReorderableDragStartListener(
+                index: index,
+                enabled: canChange && group.length > 1,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.drag_indicator,
+                      size: 18,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -879,7 +1116,7 @@ class _InboxState extends State<Inbox> {
     if (action == 'delete')
       return refresh((db) => db.organizeTag(tag.id, delete: true));
     final excluded = {tag.id};
-    // Tag rows are alphabetized, so walk each parent chain independently.
+    // Exclude the tag and its descendants from the list of destinations.
     final parents = {for (final item in tagList) item.id: item.parent};
     bool allowed(int id) {
       final seen = <int>{};
@@ -1041,76 +1278,118 @@ class _InboxState extends State<Inbox> {
     );
   }
 
-  Widget planningList() {
-    if (view == 'Review')
-      return ListView(
-        children: [
-          for (final due in [true, false])
-            if (reviews.any((r) => r['due'] == due)) ...[
-              Text(
-                due ? 'Ready for review' : 'Upcoming',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              for (final r in reviews.where((r) => r['due'] == due))
-                ListTile(
-                  title: Text(r['name']),
-                  subtitle: Text('Every ${r['days']} days · Next ${r['next']}'),
-                  onTap: () => selectProject(
-                    projects.firstWhere((p) => p.id == r['project']),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'Change review interval',
-                        icon: const Icon(Icons.schedule),
-                        onPressed: busy
-                            ? null
-                            : () async {
-                                final text = await askName(
-                                  'Review interval',
-                                  'Days (1–3650)',
-                                  initial: r['days'].toString(),
-                                  action: 'Save',
-                                );
-                                if (!mounted || text == null) return;
-                                final days = int.tryParse(text);
-                                if (days == null || days < 1 || days > 3650) {
-                                  setState(
-                                    () => error =
-                                        'Enter a review interval between 1 and 3650 days.',
-                                  );
-                                  return;
-                                }
-                                await refresh(
-                                  (db) => db.review(
-                                    r['project'],
-                                    days,
-                                    mark: false,
-                                  ),
-                                );
-                              },
-                      ),
-                      IconButton(
-                        tooltip: 'Mark reviewed',
-                        icon: const Icon(Icons.done),
-                        onPressed: busy
-                            ? null
-                            : () => refresh(
-                                (db) => db.review(
-                                  r['project'],
-                                  r['days'],
-                                  mark: true,
-                                ),
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          if (reviews.isEmpty) const Text('No active projects to review'),
-        ],
+  Future<void> selectReview(ProjectReview review) async {
+    if (busy ||
+        review.projectId == reviewProjectId ||
+        !await allowDiscard() ||
+        !mounted) {
+      return;
+    }
+    await refresh((_) async {
+      reviewProjectId = review.projectId;
+      tasks = [];
+      draft = null;
+      projectDraft = null;
+      selectedRow = null;
+      selectedTaskId = null;
+    });
+  }
+
+  Future<void> changeReviewInterval(ProjectReview review) async {
+    final text = await askName(
+      'Review interval',
+      'Days (1–3650)',
+      initial: review.days.toString(),
+      action: 'Save',
+    );
+    if (!mounted || text == null) return;
+    final days = int.tryParse(text);
+    if (days == null || days < 1 || days > 3650) {
+      setState(
+        () => error = 'Enter a review interval between 1 and 3650 days.',
       );
+      return;
+    }
+    await refresh((db) => db.review(review.projectId, days, mark: false));
+  }
+
+  Future<void> markReviewed(ProjectReview review, ProjectReview? next) async {
+    if (busy || !await allowDiscard() || !mounted) return;
+    await refresh((db) async {
+      await db.review(review.projectId, review.days, mark: true);
+      reviewProjectId = next?.projectId;
+      draft = null;
+      projectDraft = null;
+      selectedRow = null;
+      selectedTaskId = null;
+    });
+  }
+
+  Widget reviewHeader(ProjectReview review) {
+    final due = dueReviews;
+    final index = due.indexOf(review);
+    final previous = index > 0 ? due[index - 1] : null;
+    final next = index >= 0 && index + 1 < due.length ? due[index + 1] : null;
+    final afterMark = next ?? (due.length > 1 ? due.first : null);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          review.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        Wrap(
+          spacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              review.due
+                  ? 'Project ${index + 1} of ${due.length}'
+                  : 'Next review ${review.next}',
+            ),
+            TextButton(
+              onPressed: busy ? null : () => changeReviewInterval(review),
+              child: Text(
+                'Every ${review.days} ${review.days == 1 ? "day" : "days"}',
+              ),
+            ),
+            Text(
+              review.last == null
+                  ? 'Never reviewed'
+                  : 'Last reviewed ${review.last}',
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            IconButton(
+              tooltip: 'Previous project',
+              onPressed: busy || previous == null
+                  ? null
+                  : () => selectReview(previous),
+              icon: const Icon(Icons.chevron_left),
+            ),
+            IconButton(
+              tooltip: 'Next project',
+              onPressed: busy || next == null ? null : () => selectReview(next),
+              icon: const Icon(Icons.chevron_right),
+            ),
+            FilledButton(
+              onPressed: busy ? null : () => markReviewed(review, afterMark),
+              child: const Text('Mark Reviewed'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget planningList() {
     if (view == 'History') return historyList();
     if (view == 'Search')
       return Column(
@@ -1162,7 +1441,7 @@ class _InboxState extends State<Inbox> {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               for (final task in byTag[id]!)
-                planningRow(task, projectNames[task.project]),
+                planningRow(task, projectNames[task.project], 'tag-$id'),
             ],
           if (!sections.any(byTag.containsKey)) const Text('No matching tasks'),
         ],
@@ -1237,7 +1516,7 @@ class _InboxState extends State<Inbox> {
         : () => refresh((db) => db.setFlag(task, !task.flagged)),
   );
 
-  Widget planningRow(InboxTask task, [String? detail]) {
+  Widget planningRow(InboxTask task, [String? detail, String? group]) {
     final menu = PopupMenuButton<String>(
       tooltip: 'Actions for ${task.name}',
       enabled: !busy,
@@ -1255,20 +1534,24 @@ class _InboxState extends State<Inbox> {
     );
     return RowMenu(
       menu: menu,
-      child: ListTile(
-        title: taskTitle(task),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [flagButton(task), menu],
-        ),
-        subtitle: detail == null ? null : Text(detail),
-        onTap: () => selectTask(task),
-        leading: IconButton(
-          icon: const Icon(Icons.radio_button_unchecked),
-          tooltip: 'Complete task',
-          onPressed: busy || hasUnsavedChanges || task.hasActiveChildren
-              ? null
-              : () => refresh((db) => db.complete(task.id)),
+      child: inspectable(
+        task,
+        '$view/${group ?? detail}/${task.id}',
+        ListTile(
+          title: taskTitle(task),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [flagButton(task), menu],
+          ),
+          subtitle: detail == null ? null : Text(detail),
+          onTap: () => selectTask(task),
+          leading: IconButton(
+            icon: const Icon(Icons.radio_button_unchecked),
+            tooltip: 'Complete task',
+            onPressed: busy || hasUnsavedChanges || task.hasActiveChildren
+                ? null
+                : () => refresh((db) => db.complete(task.id)),
+          ),
         ),
       ),
     );
@@ -1291,8 +1574,12 @@ class _InboxState extends State<Inbox> {
   );
 
   @override
-  Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildWorkspace);
+
+  Widget _buildWorkspace(BuildContext context, BoxConstraints constraints) {
+    final width =
+        math.min(MediaQuery.sizeOf(context).width, constraints.maxWidth) -
+        MediaQuery.paddingOf(context).horizontal;
     final compact = width < 620;
     final editing = draft;
     final editingProject = projectDraft;
@@ -1329,15 +1616,49 @@ class _InboxState extends State<Inbox> {
             onClose: closeInspector,
             undoButton: inspectorOnly ? undoButton() : null,
           );
+    final maxSidebarWidth =
+        (width -
+                PerspectiveRail.width -
+                (inspector == null ? 0 : _inspectorWidth + 1) -
+                SidebarDivider.width -
+                _minTaskPaneWidth)
+            .clamp(_minSidebarWidth, _maxSidebarWidth);
     final rows = outline();
-    final isInbox = selected.id == 1;
+    final project = outlineProject;
+    final review = reviews
+        .where((r) => r.projectId == reviewProjectId)
+        .firstOrNull;
+    final showOutline = view == null || view == 'Projects' || view == 'Review';
+    final isInbox = view == null;
     return Scaffold(
       drawer: compact
-          ? Drawer(child: Builder(builder: (ctx) => sidebar(ctx, true)))
+          ? Drawer(
+              width: hasListPane ? 300 : PerspectiveRail.width,
+              child: Builder(
+                builder: (ctx) => SafeArea(
+                  child: Row(
+                    children: [
+                      perspectiveRail(ctx, drawer: true),
+                      if (hasListPane)
+                        Expanded(child: listPane(ctx, drawer: true)),
+                    ],
+                  ),
+                ),
+              ),
+            )
           : null,
       body: FocusScope(
         autofocus: true,
         onKeyEvent: (_, event) {
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.keyI &&
+              HardwareKeyboard.instance.isMetaPressed &&
+              !HardwareKeyboard.instance.isShiftPressed &&
+              !HardwareKeyboard.instance.isAltPressed &&
+              !HardwareKeyboard.instance.isControlPressed) {
+            toggleDetails();
+            return KeyEventResult.handled;
+          }
           if (event is KeyDownEvent &&
               event.logicalKey == LogicalKeyboardKey.keyN &&
               HardwareKeyboard.instance.isMetaPressed &&
@@ -1379,8 +1700,28 @@ class _InboxState extends State<Inbox> {
               ? inspector!
               : Row(
                   children: [
-                    if (!compact)
-                      SizedBox(width: 216, child: sidebar(context, false)),
+                    if (!compact) perspectiveRail(context, drawer: false),
+                    if (!compact && hasListPane) ...[
+                      SizedBox(
+                        width: sidebarWidth.clamp(
+                          _minSidebarWidth,
+                          maxSidebarWidth,
+                        ),
+                        child: listPane(context, drawer: false),
+                      ),
+                      SidebarDivider(
+                        onResize: (delta) => setState(() {
+                          final current = sidebarWidth.clamp(
+                            _minSidebarWidth,
+                            maxSidebarWidth,
+                          );
+                          sidebarWidth = (current + delta).clamp(
+                            _minSidebarWidth,
+                            maxSidebarWidth,
+                          );
+                        }),
+                      ),
+                    ],
                     Expanded(
                       child: Align(
                         alignment: Alignment.topCenter,
@@ -1399,7 +1740,7 @@ class _InboxState extends State<Inbox> {
                                     if (compact)
                                       Builder(
                                         builder: (ctx) => IconButton(
-                                          tooltip: 'Projects',
+                                          tooltip: 'Navigation',
                                           onPressed: () =>
                                               Scaffold.of(ctx).openDrawer(),
                                           icon: const Icon(Icons.menu),
@@ -1408,40 +1749,50 @@ class _InboxState extends State<Inbox> {
                                     Container(
                                       padding: const EdgeInsets.all(10),
                                       decoration: BoxDecoration(
-                                        color: const Color(0xffe3ecde),
+                                        color: colors.primaryContainer,
                                         borderRadius: BorderRadius.circular(13),
                                       ),
-                                      child: Icon(switch (view) {
-                                        'Available' => Icons.task_alt,
-                                        'Tags' => Icons.sell_outlined,
-                                        'Forecast' =>
-                                          Icons.calendar_month_outlined,
-                                        'Flagged' => Icons.outlined_flag,
-                                        'Search' => Icons.search,
-                                        'History' => Icons.history,
-                                        'Review' => Icons.fact_check_outlined,
-                                        _ =>
-                                          isInbox
-                                              ? Icons.inbox_outlined
-                                              : Icons.checklist,
-                                      }, color: _pine),
+                                      child:
+                                          view == 'Projects' && project != null
+                                          ? ProjectOrderIcon(
+                                              project.completion.approach,
+                                              size: 24,
+                                              color: colors.primary,
+                                            )
+                                          : Icon(switch (view) {
+                                              'Available' => Icons.task_alt,
+                                              'Projects' =>
+                                                Icons.account_tree_outlined,
+                                              'Tags' => Icons.sell_outlined,
+                                              'Forecast' =>
+                                                Icons.calendar_month_outlined,
+                                              'Flagged' => Icons.outlined_flag,
+                                              'Search' => Icons.search,
+                                              'History' => Icons.history,
+                                              'Review' =>
+                                                Icons.fact_check_outlined,
+                                              _ => Icons.inbox_outlined,
+                                            }, color: colors.primary),
                                     ),
                                     const SizedBox(width: 12),
                                     Expanded(
                                       child: Text(
-                                        view ?? selected.name,
+                                        view == 'Projects' && project != null
+                                            ? project.name
+                                            : view ?? Project.inbox.name,
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontFamily: 'Georgia',
                                           fontSize: 32,
-                                          color: _rail,
+                                          color: colors.onSurface,
                                         ),
                                       ),
                                     ),
-                                    if (!isInbox && view == null)
+                                    if (!isInbox && project != null)
                                       IconButton(
                                         tooltip: 'Project settings',
+                                        focusNode: projectSettingsFocus,
                                         onPressed: busy
                                             ? null
                                             : openProjectInspector,
@@ -1452,39 +1803,46 @@ class _InboxState extends State<Inbox> {
                                   ],
                                 ),
                                 const SizedBox(height: 26),
-                                if (view == null)
+                                if (view == 'Review' && review != null)
+                                  reviewHeader(review),
+                                if ((view == null || view == 'Projects') &&
+                                    project != null)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
                                       vertical: 5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: Colors.white,
+                                      color: colors.surfaceContainerLow,
                                       border: Border.all(
-                                        color: const Color(0xffd6ddd3),
+                                        color: colors.outlineVariant,
                                       ),
                                       borderRadius: BorderRadius.circular(13),
                                     ),
                                     child: Row(
                                       children: [
                                         Expanded(
-                                          child: TextField(
-                                            controller: name,
+                                          child: CaptureField(
+                                            draft: captureDraft,
+                                            projects: projects,
+                                            tags: tags,
                                             enabled: !busy && store != null,
                                             decoration: const InputDecoration(
                                               hintText: 'New task',
+                                              helperText: null,
                                               border: InputBorder.none,
                                               contentPadding:
                                                   EdgeInsets.symmetric(
                                                     horizontal: 8,
                                                   ),
                                             ),
-                                            onSubmitted: (_) => capture(),
+                                            onChanged: () => setState(() {}),
+                                            onSubmit: capture,
                                           ),
                                         ),
                                         FilledButton(
                                           style: FilledButton.styleFrom(
-                                            backgroundColor: _pine,
+                                            backgroundColor: colors.primary,
                                           ),
                                           onPressed: busy || store == null
                                               ? null
@@ -1503,19 +1861,30 @@ class _InboxState extends State<Inbox> {
                                     ),
                                   ),
                                 const SizedBox(height: 22),
-                                if (view == null)
+                                if ((view == null || view == 'Projects') &&
+                                    project != null)
                                   Text(
                                     'Active tasks · ${tasks.where((task) => task.active).length}',
-                                    style: const TextStyle(
-                                      color: _pine,
+                                    style: TextStyle(
+                                      color: colors.primary,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                const Divider(color: Color(0xffdce1d6)),
+                                Divider(color: colors.outlineVariant),
                                 if (busy)
                                   const LinearProgressIndicator(minHeight: 2),
-                                if (view != null)
+                                if (!showOutline)
                                   Expanded(child: planningList())
+                                else if (project == null && !busy)
+                                  Expanded(
+                                    child: Center(
+                                      child: Text(
+                                        view == 'Review'
+                                            ? 'No projects due for review'
+                                            : 'Create a project to get started',
+                                      ),
+                                    ),
+                                  )
                                 else if (tasks.isEmpty &&
                                     !busy &&
                                     error == null)
@@ -1534,8 +1903,8 @@ class _InboxState extends State<Inbox> {
                                             isInbox
                                                 ? 'Inbox is clear'
                                                 : 'No active tasks',
-                                            style: const TextStyle(
-                                              color: _pine,
+                                            style: TextStyle(
+                                              color: colors.primary,
                                               fontFamily: 'Georgia',
                                               fontSize: 21,
                                             ),
@@ -1566,7 +1935,7 @@ class _InboxState extends State<Inbox> {
                     ),
                     if (inspector != null) ...[
                       const VerticalDivider(width: 1),
-                      SizedBox(width: 320, child: inspector),
+                      SizedBox(width: _inspectorWidth, child: inspector),
                     ],
                   ],
                 ),

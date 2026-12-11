@@ -45,7 +45,7 @@ impl Db {
             }
             tx.execute_batch(include_str!("../../db/migrations/001.sql"))?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=7).contains(&version) {
+        } else if !(1..=9).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version < 2 {
@@ -72,6 +72,14 @@ impl Db {
             tx.execute_batch(include_str!("../../db/migrations/007.sql"))?;
             tx.pragma_update(None, "user_version", 7)?;
         }
+        if version < 8 {
+            tx.execute_batch(include_str!("../../db/migrations/008.sql"))?;
+            tx.pragma_update(None, "user_version", 8)?;
+        }
+        if version < 9 {
+            tx.execute_batch(include_str!("../../db/migrations/009.sql"))?;
+            tx.pragma_update(None, "user_version", 9)?;
+        }
         tx.commit()?;
         let app_config = conn.query_row(GET_APP_CONFIG, [], |row| AppConfig::from_row(row))?;
         Ok(Self { conn, app_config })
@@ -79,6 +87,21 @@ impl Db {
 
     pub fn config(&self) -> &AppConfig {
         &self.app_config
+    }
+
+    pub fn appearance(&self) -> rusqlite::Result<String> {
+        self.conn.query_row(
+            "SELECT appearance FROM app_config WHERE uniqueId=1",
+            [],
+            |row| row.get(0),
+        )
+    }
+    pub fn set_appearance(&self, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE app_config SET appearance=? WHERE uniqueId=1",
+            [value],
+        )?;
+        Ok(())
     }
 
     pub fn set_timezone(&mut self, zone: chrono_tz::Tz) -> rusqlite::Result<()> {

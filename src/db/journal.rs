@@ -101,6 +101,24 @@ fn snapshot(conn: &Connection) -> Result<Snapshot> {
     }
     Ok(data)
 }
+// Older context snapshots have no sortOrder to compare or restore.
+fn matches_recorded_row(current: Option<&Value>, recorded: Option<&Value>) -> bool {
+    if current == recorded {
+        return true;
+    }
+    let (Some(current), Some(recorded)) = (current, recorded) else {
+        return false;
+    };
+    if recorded["table"] != "contexts" || recorded["fields"].get("sortOrder").is_some() {
+        return false;
+    }
+    let mut comparable = current.clone();
+    if let Some(fields) = comparable["fields"].as_object_mut() {
+        fields.remove("sortOrder");
+    }
+    comparable == *recorded
+}
+
 enum JournalEdit {
     Normal,
     Undo(i64),
@@ -272,7 +290,10 @@ fn restore(conn: &Connection, changes: &[Change]) -> Result<()> {
             let mut vals = vec![Sql::Integer(id), Sql::Text(key)];
             // Obtain identifiers from trusted schema metadata only.
             for col in conn.prepare("SELECT name FROM pragma_table_info(?) WHERE name NOT IN ('uniqueId','uuid') ORDER BY cid")?.query_map([table],|r|r.get::<_,String>(0))? {
-                let col=col?;let val=fields.get(&col).ok_or(rusqlite::Error::InvalidQuery)?;
+                let col=col?;
+                // Version 8 and earlier journal entries predate manual tag order.
+                if table=="contexts" && col=="sortOrder" && !fields.contains_key(&col){continue;}
+                let val=fields.get(&col).ok_or(rusqlite::Error::InvalidQuery)?;
                 vals.push(match val {
                     Value::Null=>Sql::Null,Value::String(s)=>if let Some(target)=reference(table,&col){
                         let (actual,n)=ids.get(s).ok_or(rusqlite::Error::InvalidQuery)?;
@@ -445,7 +466,7 @@ impl super::sqlite_db::Db {
         };
         let before: Vec<Change> = serde_json::from_str(&inverse).map_err(invalid)?;
         for change in before {
-            if tx.before.get(&change.entity.to_string()) != change.value.as_ref() {
+            if !matches_recorded_row(tx.before.get(&change.entity.to_string()), change.value.as_ref()) {
                 return Err(rusqlite::Error::InvalidQuery);
             }
         }
@@ -473,7 +494,7 @@ impl super::sqlite_db::Db {
         let mut changes: Vec<Change> = serde_json::from_str(&undo).map_err(invalid)?;
         let action: Action = serde_json::from_str(&body).map_err(invalid)?;
         for change in &action.changes {
-            if tx.before.get(&change.entity.to_string()) != change.value.as_ref() {
+            if !matches_recorded_row(tx.before.get(&change.entity.to_string()), change.value.as_ref()) {
                 return Err(rusqlite::Error::InvalidQuery);
             }
         }

@@ -156,6 +156,21 @@ class Project implements RepeatOwner {
   static const inbox = Project(1, 'Inbox');
 }
 
+class ProjectReview {
+  ProjectReview.fromJson(Map<String, dynamic> row)
+    : projectId = row['project'],
+      name = row['name'],
+      days = row['days'],
+      last = row['last'],
+      next = row['next'],
+      due = row['due'];
+
+  final int projectId, days;
+  final String name, next;
+  final String? last;
+  final bool due;
+}
+
 class SidebarEntry {
   SidebarEntry.fromJson(Map row)
     : id = row['id'],
@@ -262,13 +277,20 @@ class InboxStore {
     });
   }
 
+  Future<String> appearance() async =>
+      await _call({'operation': 'appearance'}) as String;
+  Future<void> setAppearance(String value) async {
+    await _call({'operation': 'set_appearance', 'value': value});
+  }
+
   Future<void> quickEntry(
     String name,
     int project,
     String due,
     String deferred,
-    Set<int> tags,
-  ) async {
+    Set<int> tags, {
+    Set<String> newTags = const {},
+  }) async {
     await _call({
       'operation': 'quick_entry',
       'name': name,
@@ -276,7 +298,17 @@ class InboxStore {
       'due': change(null, due.trim()),
       'deferred': change(null, deferred.trim()),
       'tags': tags.toList(),
+      'new_tags': newTags.toList(),
       'zone': await _deviceZone(),
+    });
+  }
+
+  Future<void> reorderTag(int tag, int anchor, bool after) async {
+    await _call({
+      'operation': 'reorder_tag',
+      'tag': tag,
+      'anchor': anchor,
+      'after': after,
     });
   }
 
@@ -288,10 +320,12 @@ class InboxStore {
     });
   }
 
-  Future<List<Map<String, dynamic>>> reviews() async =>
+  Future<List<ProjectReview>> reviews() async =>
       (await _call({'operation': 'reviews', 'zone': await _deviceZone()})
               as List)
-          .cast<Map<String, dynamic>>();
+          .cast<Map<String, dynamic>>()
+          .map(ProjectReview.fromJson)
+          .toList();
   Future<void> review(int id, int days, {required bool mark}) async {
     await _call({
       'operation': 'review_project',
@@ -340,6 +374,17 @@ class InboxStore {
         as int,
     name,
   );
+
+  Future<void> deleteSidebarEntry(SidebarEntry entry) async {
+    if (entry.folder case final int folder) {
+      await _call({'operation': 'delete_folder', 'folder': folder});
+    } else {
+      await _call({
+        'operation': 'delete_project',
+        'project': entry.project!.id,
+      });
+    }
+  }
 
   Future<void> createFolder(String name, int? parent) async {
     await _call({'operation': 'create_folder', 'name': name, 'parent': parent});

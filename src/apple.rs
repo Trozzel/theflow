@@ -6,7 +6,13 @@ use std::ffi::{CStr, CString, c_char};
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 enum Request {
+    Appearance,
+    SetAppearance {
+        value: String,
+    },
     QuickEntry {
+        #[serde(default)]
+        new_tags: Vec<String>,
         name: String,
         project: i64,
         tags: Vec<i64>,
@@ -48,6 +54,11 @@ enum Request {
     CreateTag {
         parent: Option<i64>,
         name: String,
+    },
+    ReorderTag {
+        tag: i64,
+        anchor: i64,
+        after: bool,
     },
     MoveTag {
         tag: i64,
@@ -105,6 +116,8 @@ enum Request {
         due: crate::db::task_actions::TaskDateEdit,
         deferred: crate::db::task_actions::TaskDateEdit,
     },
+    DeleteFolder { folder: i64 },
+    DeleteProject { project: i64 },
     CreateFolder {
         name: String,
         parent: Option<i64>,
@@ -303,9 +316,11 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             db.watch_edit(id, edit)?;
             json!({})
         }
-        Request::QuickEntry {name,project,tags,zone,due,deferred} => {
+        Request::Appearance => json!(db.appearance()?),
+        Request::SetAppearance {value} => {db.set_appearance(&value)?;json!({})},
+        Request::QuickEntry {name,project,tags,new_tags,zone,due,deferred} => {
             let zone=zone.as_deref().map(str::parse).transpose()?.unwrap_or(db.config().time_zone);
-            json!(db.quick_entry(&name,project,tags,[due,deferred],zone)?)
+            json!(db.quick_entry_with_tags(&name,project,tags,new_tags,[due,deferred],zone)?)
         },
         Request::Capture { name, due, project, parent } => {
             json!({"id":db.capture_under(project.unwrap_or(1), parent, &name,due)?})
@@ -334,6 +349,14 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             }
             json!(rows)
         },
+        Request::DeleteFolder {folder} => {
+            db.delete_folder_tree(folder)?;
+            json!({})
+        }
+        Request::DeleteProject {project} => {
+            db.delete_project(project, crate::db::sidebar::ProjectRemoval::DeleteTasks)?;
+            json!({})
+        }
         Request::CreateFolder { name, parent } => {
             let name = name.trim();
             if name.is_empty() { return Err("Enter a folder name.".into()); }
@@ -422,6 +445,7 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
         }
         Request::ListTags => json!(db.contexts()?.into_iter().map(|t| json!({"id":t.id,"name":t.name,"parent":t.parent_id})).collect::<Vec<_>>()),
         Request::CreateTag {name,parent} => json!(db.create_context(name.trim(),parent)?),
+        Request::ReorderTag {tag,anchor,after} => { db.reorder_tag(tag,anchor,after)?;json!({}) },
         Request::MoveTag {tag,parent} => {db.move_tag(tag,parent)?; json!({})},
         Request::DeleteTag {tag} => {db.delete_context(tag).map_err(|_|"Only empty, unused tags can be deleted.")?;json!({})},
         Request::Reviews {zone} => {
