@@ -1,6 +1,6 @@
 # TheFlow
 
-**A local-first task planner for Mac.** Capture a thought in Inbox, break a project into steps, and see what you can act on today. The Flutter workspace runs against a Rust library and a SQLite database on your device.
+**A local-first task planner for Mac.** TheFlow’s philosophy is based on David Allen’s [Getting Things Done® (GTD)](https://gettingthingsdone.com/what-is-gtd/). Capture what’s on your mind in Inbox, decide the next action for each project, and review your projects regularly. The Flutter workspace runs against a Rust library and a SQLite database on your device.
 
 ![TheFlow workspace showing a kitchen garden project with nested tasks and a folder sidebar](docs/images/mac-workspace.png)
 
