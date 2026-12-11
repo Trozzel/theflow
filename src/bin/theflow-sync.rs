@@ -161,6 +161,15 @@ mod tests {
             .unwrap();
         conn.execute_batch(include_str!("../../db/migrations/002.sql"))
             .unwrap();
+        conn.execute_batch(include_str!("../../db/migrations/003.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../db/migrations/004.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../db/migrations/005.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../db/migrations/006.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../db/migrations/007.sql")).unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         let entity = Uuid::new_v4();
         let id = Uuid::new_v4();

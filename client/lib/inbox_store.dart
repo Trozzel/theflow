@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/services.dart';
 
 const _nativeAsset = 'package:theflow/inbox_store.dart';
 
@@ -34,19 +35,168 @@ Object? _dispatch(String path, Map<String, Object?> command) {
   });
 }
 
-class InboxTask {
+enum CompletionApproach { parallel, sequential }
+
+class CompletionSettings {
+  const CompletionSettings(this.approach, this.completeWithLast);
+  const CompletionSettings.parallel()
+    : this(CompletionApproach.parallel, false);
+  final CompletionApproach approach;
+  final bool completeWithLast;
+
+  factory CompletionSettings.fromJson(Map row) => CompletionSettings(
+    row['approach'] == 'Sequential'
+        ? CompletionApproach.sequential
+        : CompletionApproach.parallel,
+    row['complete_with_last'] == true,
+  );
+
+  Map<String, Object> toJson() => {
+    'approach': approach == CompletionApproach.sequential
+        ? 'Sequential'
+        : 'Parallel',
+    'complete_with_last': completeWithLast,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is CompletionSettings &&
+      approach == other.approach &&
+      completeWithLast == other.completeWithLast;
+
+  @override
+  int get hashCode => Object.hash(approach, completeWithLast);
+}
+
+class InboxTask implements RepeatOwner {
   final String id;
   final String name;
   final int key;
   final int position;
-  const InboxTask(this.id, this.name, this.key, this.position);
+  final String? due;
+  final String? deferred;
+  final String timezone;
+  final Map<String, dynamic>? repeat;
+  final String? forecastGroup;
+  final String? forecastLabel;
+  final Set<int> tags;
+  final String projectName;
+  final int project;
+  final int? parent;
+  final bool active;
+  final bool flagged;
+  final bool hasActiveChildren;
+  final String? reason;
+  final String? blocker;
+  final CompletionSettings completion;
+  InboxTask.fromJson(Map row)
+    : id = row['id'],
+      name = row['name'],
+      key = row['key'],
+      position = row['position'],
+      due = row['due_local'],
+      deferred = row['deferred_local'],
+      timezone = row['timezone'],
+      repeat = row['repeat'],
+      forecastGroup = row['forecast_group'],
+      forecastLabel = row['forecast_label'],
+      tags = Set<int>.from(row['tags'] ?? []),
+      projectName = row['project_name'] ?? '',
+      project = row['project'] ?? 1,
+      parent = row['parent'],
+      active = row['active'],
+      flagged = row['flagged'] ?? false,
+      hasActiveChildren = row['has_active_children'],
+      reason = row['reason'],
+      blocker = row['blocker'],
+      completion = CompletionSettings.fromJson(row);
 }
 
-class Project {
+class HistoryTask {
+  final String id, name, project, status, modifiedLocal;
+  HistoryTask.fromJson(Map row)
+    : id = row['id'],
+      name = row['name'],
+      project = row['project'],
+      status = row['status'],
+      modifiedLocal = row['modified_local'];
+}
+
+class WorkspaceTag {
+  const WorkspaceTag(this.id, this.name, this.parent);
   final int id;
   final String name;
-  const Project(this.id, this.name);
+  final int? parent;
+}
+
+abstract interface class RepeatOwner {
+  String? get due;
+  String? get deferred;
+  String get timezone;
+  Map<String, dynamic>? get repeat;
+}
+
+class Project implements RepeatOwner {
+  final Map<String, dynamic>? repeat;
+  String get timezone => zone;
+  final int id;
+  final String name;
+  final CompletionSettings completion;
+  final String? due, deferred;
+  final String zone;
+  const Project(
+    this.id,
+    this.name, [
+    this.completion = const CompletionSettings.parallel(),
+    this.due,
+    this.deferred,
+    this.zone = "UTC",
+    this.repeat,
+  ]);
   static const inbox = Project(1, 'Inbox');
+}
+
+class SidebarEntry {
+  SidebarEntry.fromJson(Map row)
+    : id = row['id'],
+      parent = row['parent'],
+      folder = row['folder'],
+      name = row['name'],
+      path = row['path'],
+      position = row['position'],
+      project = row['project'] == null
+          ? null
+          : Project(
+              row['project'],
+              row['name'],
+              CompletionSettings.fromJson(row),
+              row["due_local"],
+              row["deferred_local"],
+              row["zone"] ?? "UTC",
+              row["repeat"],
+            );
+
+  final int id;
+  final int? parent;
+  final int? folder;
+  final String name;
+  final String path;
+  final int position;
+  final Project? project;
+}
+
+class SidebarDestination {
+  const SidebarDestination.inside(this.folder) : anchor = null, after = false;
+  const SidebarDestination.relative(this.anchor, {required this.after})
+    : folder = null;
+
+  final int? folder;
+  final int? anchor;
+  final bool after;
+
+  Map<String, Object?> toJson() => anchor == null
+      ? {'kind': 'inside', 'folder': folder}
+      : {'kind': 'relative', 'anchor': anchor, 'after': after};
 }
 
 class InboxStore {
@@ -57,43 +207,315 @@ class InboxStore {
       Isolate.run(() => _dispatch(path, command));
 
   Future<List<InboxTask>> list([int project = 1]) async {
+    final zone = await _deviceZone();
     final rows =
-        await _call({'operation': 'project_tasks', 'project': project}) as List;
+        await _call({
+              'operation': 'project_tasks',
+              'project': project,
+              'zone': zone,
+            })
+            as List;
+    return [for (final row in rows) InboxTask.fromJson(row)];
+  }
+
+  Future<List<InboxTask>> planning(
+    String view, {
+    int week = 0,
+    String query = "",
+  }) async {
+    final rows =
+        await _call({
+              'operation': view,
+              'week': week,
+              if (view == 'search') 'query': query,
+              'zone': await _deviceZone(),
+            })
+            as List;
+    return [for (final row in rows) InboxTask.fromJson(row)];
+  }
+
+  Future<List<HistoryTask>> history() async {
+    final rows =
+        await _call({'operation': 'history', 'zone': await _deviceZone()})
+            as List;
+    return [for (final row in rows) HistoryTask.fromJson(row)];
+  }
+
+  Future<List<WorkspaceTag>> listTags() async {
+    final rows = await _call({'operation': 'list_tags'}) as List;
     return [
       for (final row in rows)
-        InboxTask(row['id'], row['name'], row['key'], row['position']),
+        WorkspaceTag(row['id'], row['name'], row['parent']),
     ];
   }
 
-  Future<void> capture(String name, [int project = 1]) async {
-    await _call({'operation': 'capture', 'name': name, 'project': project});
+  Future<Map<int, String>> tags() async => {
+    for (final tag in await listTags()) tag.id: tag.name,
+  };
+
+  Future<void> saveTag(int? tag, String name, {int? parent}) async {
+    await _call({
+      'operation': tag == null ? 'create_tag' : 'rename_tag',
+      'tag': tag,
+      'parent': parent,
+      'name': name,
+    });
+  }
+
+  Future<void> quickEntry(
+    String name,
+    int project,
+    String due,
+    String deferred,
+    Set<int> tags,
+  ) async {
+    await _call({
+      'operation': 'quick_entry',
+      'name': name,
+      'project': project,
+      'due': change(null, due.trim()),
+      'deferred': change(null, deferred.trim()),
+      'tags': tags.toList(),
+      'zone': await _deviceZone(),
+    });
+  }
+
+  Future<void> organizeTag(int tag, {int? parent, bool delete = false}) async {
+    await _call({
+      'operation': delete ? 'delete_tag' : 'move_tag',
+      'tag': tag,
+      'parent': parent,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> reviews() async =>
+      (await _call({'operation': 'reviews', 'zone': await _deviceZone()})
+              as List)
+          .cast<Map<String, dynamic>>();
+  Future<void> review(int id, int days, {required bool mark}) async {
+    await _call({
+      'operation': 'review_project',
+      'project': id,
+      'days': days,
+      'mark': mark,
+      'zone': await _deviceZone(),
+    });
+  }
+
+  Future<void> setFlag(InboxTask task, bool flagged) async {
+    await _call({
+      'operation': 'set_task_flag',
+      'id': task.id,
+      'flagged': flagged,
+    });
+  }
+
+  Future<void> capture(String name, [int project = 1, int? parent]) async {
+    await _call({
+      'operation': 'capture',
+      'name': name,
+      'project': project,
+      'parent': parent,
+    });
   }
 
   Future<List<Project>> projects() async {
     final rows = await _call({'operation': 'projects'}) as List;
     return [
       Project.inbox,
-      for (final row in rows) Project(row['id'], row['name']),
+      for (final row in rows)
+        Project(row['id'], row['name'], CompletionSettings.fromJson(row)),
     ];
   }
 
-  Future<Project> createProject(String name) async => Project(
-    await _call({'operation': 'create_project', 'name': name}) as int,
+  Future<List<SidebarEntry>> sidebar() async {
+    final rows =
+        await _call({'operation': 'sidebar', 'zone': await _deviceZone()})
+            as List;
+    return [for (final row in rows) SidebarEntry.fromJson(row)];
+  }
+
+  Future<Project> createProject(String name, [int? parent]) async => Project(
+    await _call({'operation': 'create_project', 'name': name, 'parent': parent})
+        as int,
     name,
   );
 
-  Future<void> move(InboxTask task, int project, [int? position]) async {
+  Future<void> createFolder(String name, int? parent) async {
+    await _call({'operation': 'create_folder', 'name': name, 'parent': parent});
+  }
+
+  Future<void> renameFolder(int folder, String name) async {
+    await _call({'operation': 'rename_folder', 'folder': folder, 'name': name});
+  }
+
+  Future<void> moveSidebar(int item, SidebarDestination destination) async {
+    await _call({
+      'operation': 'move_sidebar',
+      'item': item,
+      'destination': destination.toJson(),
+    });
+  }
+
+  Future<void> move(
+    InboxTask task,
+    int project, [
+    int? position,
+    int? parent,
+  ]) async {
     await _call({
       'operation': 'move_task',
       'task': task.key,
       'project': project,
       'position': position,
+      'parent': parent,
     });
+  }
+
+  Future<void> moveOut(InboxTask task) async {
+    await _call({'operation': 'outdent_task', 'task': task.key});
+  }
+
+  Future<void> setProjectCompletion(
+    Project project,
+    CompletionSettings settings,
+  ) async {
+    await _call({
+      'operation': 'set_project_completion',
+      'project': project.id,
+      'settings': settings.toJson(),
+    });
+  }
+
+  Future<bool> canRedo() async =>
+      await _call({'operation': 'can_redo'}) as bool;
+  Future<bool> redo() async =>
+      (await _call({'operation': 'redo'}) as Map)['redone'] as bool;
+
+  Future<bool> canUndo() async =>
+      await _call({'operation': 'can_undo'}) as bool;
+
+  Future<bool> undo() async {
+    final result = await _call({'operation': 'undo'}) as Map;
+    return result['undone'] as bool;
+  }
+
+  static Future<String?> _deviceZone() async {
+    const channel = MethodChannel('theflow/device_timezone');
+    try {
+      return await channel.invokeMethod<String>('current');
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Map<String, String> change(String? original, String value) {
+    if ((original ?? '') == value) return {'kind': 'keep'};
+    if (value.isEmpty) return {'kind': 'clear'};
+    return {'kind': 'set', 'local': value};
+  }
+
+  Future<void> renameTask(String id, String name) async {
+    await _call({'operation': 'rename_task', 'id': id, 'name': name});
+  }
+
+  Future<void> deleteTask(String id) async {
+    await _call({'operation': 'delete_task', 'id': id});
+  }
+
+  Future<void> dropTask(String id) async {
+    await _call({
+      'operation': 'drop_task',
+      'id': id,
+      'at': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
+  Future<void> completeProject(int project) async {
+    await _call({
+      'operation': 'complete_project',
+      'project': project,
+      'at': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
+  Future<void> editProject(
+    Project project,
+    String name,
+    String due,
+    String deferred,
+    CompletionSettings settings, [
+    Map<String, Object?> repeat = const {'kind': 'keep'},
+  ]) async {
+    await _call({
+      'operation': 'edit_project',
+      'repeat': repeat,
+      'project': project.id,
+      'name': name,
+      'due': change(project.due, due.trim()),
+      'deferred': change(project.deferred, deferred.trim()),
+      'zone': project.zone,
+      'settings': settings.toJson(),
+    });
+  }
+
+  Map<String, Object?> _scheduleEdit(
+    RepeatOwner task,
+    String due,
+    String deferred,
+    Map<String, Object?> repeat,
+  ) {
+    return {
+      if (task is InboxTask) 'id': task.id,
+      if (task is Project) 'project': task.id,
+      'zone': task.timezone,
+      'due': change(task.due, due.trim()),
+      'deferred': change(task.deferred, deferred.trim()),
+      'repeat': repeat,
+    };
+  }
+
+  Future<void> edit(
+    InboxTask task,
+    String name,
+    String due,
+    String deferred, {
+    Map<String, Object?> repeat = const {'kind': 'keep'},
+    Set<int>? tags,
+    CompletionSettings? completion,
+  }) async {
+    await _call({
+      'operation': 'edit_task',
+      'name': name,
+      'tags': tags?.toList(),
+      'completion': completion?.toJson(),
+      ..._scheduleEdit(task, due, deferred, repeat),
+    });
+  }
+
+  Future<Map<String, dynamic>?> preview(
+    RepeatOwner task,
+    String due,
+    String deferred,
+    Map<String, Object?> repeat, {
+    DateTime? at,
+  }) async {
+    final result =
+        await _call({
+              'operation': task is Project
+                  ? 'preview_project'
+                  : 'preview_repeat',
+              'at': (at ?? DateTime.now()).toUtc().toIso8601String(),
+              ..._scheduleEdit(task, due, deferred, repeat),
+            })
+            as Map;
+    return result['next'] as Map<String, dynamic>?;
   }
 
   Future<void> complete(String id) async {
     await _call({
       'operation': 'complete',
+      'outline': true,
       'id': id,
       'at': DateTime.now().toUtc().toIso8601String(),
     });

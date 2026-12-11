@@ -18,6 +18,19 @@ pub struct Db {
 
 impl Db {
     pub fn new(mut conn: Connection) -> rusqlite::Result<Self> {
+        // SQLite's built-in lower() folds ASCII. Task names can contain any Unicode text.
+        conn.create_scalar_function(
+            "lower",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+                | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+            |ctx| {
+                Ok(ctx
+                    .get::<Option<String>>(0)?
+                    .map(|text| text.to_lowercase()))
+            },
+        )?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -32,12 +45,32 @@ impl Db {
             }
             tx.execute_batch(include_str!("../../db/migrations/001.sql"))?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=2).contains(&version) {
+        } else if !(1..=7).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version < 2 {
             tx.execute_batch(include_str!("../../db/migrations/002.sql"))?;
             tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("../../db/migrations/003.sql"))?;
+            tx.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("../../db/migrations/004.sql"))?;
+            tx.pragma_update(None, "user_version", 4)?;
+        }
+        if version < 5 {
+            tx.execute_batch(include_str!("../../db/migrations/005.sql"))?;
+            tx.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            tx.execute_batch(include_str!("../../db/migrations/006.sql"))?;
+            tx.pragma_update(None, "user_version", 6)?;
+        }
+        if version < 7 {
+            tx.execute_batch(include_str!("../../db/migrations/007.sql"))?;
+            tx.pragma_update(None, "user_version", 7)?;
         }
         tx.commit()?;
         let app_config = conn.query_row(GET_APP_CONFIG, [], |row| AppConfig::from_row(row))?;
@@ -81,9 +114,19 @@ impl Db {
         name: &str,
         due: Option<chrono::DateTime<chrono::Utc>>,
     ) -> rusqlite::Result<i64> {
+        self.capture_under(project, None, name, due)
+    }
+
+    pub fn capture_under(
+        &mut self,
+        project: i64,
+        parent: Option<i64>,
+        name: &str,
+        due: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> rusqlite::Result<i64> {
         let default = self.app_config.default_complete_with_last;
         let tx = self.get_transaction(TransactionBehavior::Immediate)?;
-        let id = Self::capture_tx(&tx, project, name, due, default)?;
+        let id = Self::capture_tx(&tx, project, parent, name, due, default)?;
         tx.commit()?;
         Ok(id)
     }
@@ -91,34 +134,35 @@ impl Db {
     pub(super) fn capture_tx(
         tx: &Transaction,
         project: i64,
+        parent: Option<i64>,
         name: &str,
         due: Option<chrono::DateTime<chrono::Utc>>,
         complete_with_last: bool,
     ) -> rusqlite::Result<i64> {
         use crate::types::completable::shared::{CompletionApproach, Status};
-        let context_id=tx.query_row("SELECT uniqueId FROM contexts WHERE name='Inbox' AND parentId IS NULL AND status='Active' ORDER BY uniqueId LIMIT 1",[],|r|r.get(0));
-        let context_id = match context_id {
-            Ok(id) => id,
-            Err(rusqlite::Error::QueryReturnedNoRows) => tx.query_row(
-                CREATE_CONTEXT,
-                named_params! {":name":"Inbox",":parent_id":None::<i64>},
-                |r| r.get(0),
-            )?,
-            Err(e) => return Err(e),
-        };
+        if let Some(id) = parent {
+            if name.trim().is_empty() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            tx.query_row(
+                "SELECT 1 FROM tasks WHERE uniqueId=? AND projectId=? AND status='Active'",
+                rusqlite::params![id, project],
+                |_| Ok(()),
+            )?;
+        }
         let sort_order = tx.query_row(
-            "SELECT count(*) FROM tasks WHERE projectId=? AND parentId IS NULL",
-            [project],
+            "SELECT count(*) FROM tasks WHERE projectId=? AND parentId IS ?",
+            rusqlite::params![project, parent],
             |r| r.get(0),
         )?;
         let id = query_create_task(
             &tx,
             &CreateTaskRecord {
                 name: name.into(),
-                parent_id: None,
+                parent_id: parent,
                 project_id: project,
                 sort_order,
-                context_id: Some(context_id),
+                context_id: None,
                 due,
                 deferred: None,
                 flagged: false,
@@ -290,9 +334,35 @@ impl Db {
         target_parent_id: Option<i64>,
         position: Option<i64>,
     ) -> rusqlite::Result<bool> {
-        const MOVED_ROW: usize = 4;
-
         let tx = super::journal::Write::begin(&mut self.conn)?;
+        let moved =
+            Self::move_task_in(&tx, task_id, target_project_id, target_parent_id, position)?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    pub fn outdent_task(&mut self, task_id: i64) -> rusqlite::Result<bool> {
+        let tx = super::journal::Write::begin(&mut self.conn)?;
+        let (project, parent, position): (i64, Option<i64>, i64) = tx.query_row(
+            "SELECT p.projectId, p.parentId, p.sortOrder + 1
+             FROM tasks t JOIN tasks p ON p.uniqueId=t.parentId
+             WHERE t.uniqueId=? AND t.status='Active'",
+            [task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let moved = Self::move_task_in(&tx, task_id, project, parent, Some(position))?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    fn move_task_in(
+        tx: &Transaction<'_>,
+        task_id: i64,
+        target_project_id: i64,
+        target_parent_id: Option<i64>,
+        position: Option<i64>,
+    ) -> rusqlite::Result<bool> {
+        const MOVED_ROW: usize = 4;
         let target_sort_order = match position {
             Some(value) => value,
             None => tx.query_row(
@@ -328,9 +398,6 @@ impl Db {
             );
         }
 
-        drop(rows);
-        drop(statement);
-        tx.commit()?;
         Ok(found_moved)
     }
 }

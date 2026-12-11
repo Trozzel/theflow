@@ -17,3 +17,4 @@ pub mod details;
 pub mod journal;
 pub mod sidebar;
 pub mod task_actions;
+pub mod task_repeat;

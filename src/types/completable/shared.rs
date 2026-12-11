@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 // COMPLETION APPROACH: Parallel or Sequential
 //================================================================================================//
-#[derive(Debug)]
+#[derive(Debug, PartialEq, serde::Deserialize)]
 pub enum CompletionApproach {
     Parallel,
     Sequential,

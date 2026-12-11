@@ -5,13 +5,15 @@ use serde_json::{Map, Value};
 use std::{collections::BTreeMap, ops::Deref};
 use uuid::Uuid;
 
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 8] = [
     "contexts",
     "folders",
     "repeat_schedules",
     "projects",
     "tasks",
     "sidebar_items",
+    "task_tags",
+    "project_reviews",
 ];
 type Snapshot = BTreeMap<String, Value>;
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -36,6 +38,7 @@ fn invalid<T>(_: T) -> rusqlite::Error {
 fn reference(table: &str, col: &str) -> Option<&'static str> {
     match col {
         "contextId" => Some("contexts"),
+        "taskId" => Some("tasks"),
         "projectId" => Some("projects"),
         "repeatScheduleId" => Some("repeat_schedules"),
         "folderId" | "parentFolderId" => Some("folders"),
@@ -98,6 +101,12 @@ fn snapshot(conn: &Connection) -> Result<Snapshot> {
     }
     Ok(data)
 }
+enum JournalEdit {
+    Normal,
+    Undo(i64),
+    Redo(i64),
+}
+
 pub(super) struct Write<'a> {
     tx: Transaction<'a>,
     before: Snapshot,
@@ -115,9 +124,9 @@ impl<'a> Write<'a> {
         Ok(Self { tx, before })
     }
     pub fn commit(self) -> Result<()> {
-        self.commit_as(false)
+        self.commit_as(JournalEdit::Normal)
     }
-    fn commit_as(self, undo: bool) -> Result<()> {
+    fn commit_as(self, edit: JournalEdit) -> Result<()> {
         let after = snapshot(&self.tx)?;
         let ids = self
             .before
@@ -152,9 +161,23 @@ impl<'a> Write<'a> {
                     id.to_string(),
                     serde_json::to_string(&Action { id, changes }).map_err(invalid)?,
                     serde_json::to_string(&inverse).map_err(invalid)?,
-                    undo
+                    !matches!(edit, JournalEdit::Normal)
                 ],
             )?;
+            match edit {
+                JournalEdit::Normal => self.tx.execute(
+                    "UPDATE journal SET redoUndoSeq=NULL WHERE redoUndoSeq IS NOT NULL",
+                    [],
+                )?,
+                JournalEdit::Undo(seq) => self.tx.execute(
+                    "UPDATE journal SET undone=1, redoUndoSeq=? WHERE seq=?",
+                    params![self.tx.last_insert_rowid(), seq],
+                )?,
+                JournalEdit::Redo(seq) => self.tx.execute(
+                    "UPDATE journal SET undone=0, redoUndoSeq=NULL WHERE seq=?",
+                    [seq],
+                )?,
+            };
         }
         self.tx.commit()
     }
@@ -402,6 +425,39 @@ impl super::sqlite_db::Db {
         tx.execute("UPDATE sync_state SET cursor=?", [entry.cursor])?;
         tx.commit()
     }
+    pub fn can_undo(&self) -> Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM journal WHERE undone=0 AND sent>=0)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn can_redo(&self) -> Result<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM journal j JOIN journal u ON u.seq=j.redoUndoSeq WHERE j.sent>=0 AND u.sent>=0)",[],|r|r.get(0))
+    }
+
+    pub fn redo(&mut self) -> Result<bool> {
+        let tx = Write::begin(&mut self.conn)?;
+        let record = tx.query_row("SELECT j.seq,j.body,j.inverse FROM journal j JOIN journal u ON u.seq=j.redoUndoSeq WHERE j.sent>=0 AND u.sent>=0 ORDER BY u.seq DESC LIMIT 1",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()?;
+        let Some((seq, body, inverse)) = record else {
+            return Ok(false);
+        };
+        let before: Vec<Change> = serde_json::from_str(&inverse).map_err(invalid)?;
+        for change in before {
+            if tx.before.get(&change.entity.to_string()) != change.value.as_ref() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        let mut action: Action = serde_json::from_str(&body).map_err(invalid)?;
+        for change in &mut action.changes {
+            change.base_revision = revision(&tx, &change.entity.to_string())?;
+        }
+        restore(&tx, &action.changes)?;
+        tx.commit_as(JournalEdit::Redo(seq))?;
+        Ok(true)
+    }
+
     pub fn undo(&mut self) -> Result<bool> {
         let tx = Write::begin(&mut self.conn)?;
         let last: Option<(i64, String, String)> = tx
@@ -425,8 +481,7 @@ impl super::sqlite_db::Db {
             change.base_revision = revision(&tx, &change.entity.to_string())?;
         }
         restore(&tx, &changes)?;
-        tx.execute("UPDATE journal SET undone=1 WHERE seq=?", [seq])?;
-        tx.commit_as(true)?;
+        tx.commit_as(JournalEdit::Undo(seq))?;
         Ok(true)
     }
 }

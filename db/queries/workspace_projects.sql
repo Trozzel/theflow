@@ -1,16 +1,19 @@
--- Flatten the sidebar in display order. Keep folder paths in project labels.
-WITH RECURSIVE items(folderId, projectId, label, position) AS (
-    SELECT s.folderId, s.projectId, coalesce(f.name, p.name), printf('%020d', s.sortOrder)
+-- Active folders and projects in depth-first sidebar order.
+WITH RECURSIVE entries AS (
+    SELECT s.uniqueId, s.parentFolderId, s.folderId, s.projectId, s.sortOrder,
+           coalesce(f.name, p.name) AS name, p.completionApproach, p.completeWithLast, p.due, p.[deferred],p.repeatScheduleId,
+           printf('%020d.%020d', s.sortOrder, s.uniqueId) AS orderKey
     FROM sidebar_items s
     LEFT JOIN folders f ON f.uniqueId = s.folderId
     LEFT JOIN projects p ON p.uniqueId = s.projectId
-    WHERE s.parentFolderId IS NULL AND coalesce(f.status, p.status) = 'Active'
-    UNION ALL
-    SELECT s.folderId, s.projectId, parent.label || ' / ' || coalesce(f.name, p.name),
-           parent.position || '/' || printf('%020d', s.sortOrder)
-    FROM items parent JOIN sidebar_items s ON s.parentFolderId = parent.folderId
-    LEFT JOIN folders f ON f.uniqueId = s.folderId
-    LEFT JOIN projects p ON p.uniqueId = s.projectId
     WHERE coalesce(f.status, p.status) = 'Active'
+), tree AS (
+    SELECT e.*, e.name AS path, e.orderKey AS treeOrder
+    FROM entries e WHERE e.parentFolderId IS NULL
+    UNION ALL
+    SELECT e.*, t.path || ' / ' || e.name, t.treeOrder || '/' || e.orderKey
+    FROM tree t JOIN entries e ON e.parentFolderId = t.folderId
 )
-SELECT projectId, label FROM items WHERE projectId IS NOT NULL ORDER BY position;
+SELECT uniqueId, parentFolderId, folderId, projectId, sortOrder, name, path,
+       completionApproach, completeWithLast, due, [deferred], repeatScheduleId
+FROM tree ORDER BY treeOrder;

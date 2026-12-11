@@ -1,5 +1,5 @@
 -- Parameters: :name, :project_id, :parent_id (nullable),
--- :context_id (required), :sort_order, :flagged, :deferred (nullable),
+-- :context_id (nullable), :sort_order, :flagged, :deferred (nullable),
 -- :due (nullable), :repeat_schedule_id (nullable), :completion_approach,
 -- :complete_with_last.
 -- The requested position must be in the sibling range and unoccupied.
@@ -13,7 +13,6 @@ SELECT :name, :project_id, :parent_id, :context_id, :sort_order, :flagged,
        :complete_with_last
 FROM app_config AS c
 WHERE c.uniqueId = 1
-  AND :context_id IS NOT NULL
   AND :sort_order BETWEEN 0 AND (
       SELECT COUNT(*) FROM tasks
       WHERE projectId = :project_id AND parentId IS :parent_id

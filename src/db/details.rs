@@ -80,6 +80,26 @@ impl Db {
         ":completion_approach":project.completion_approach.to_string(),":complete_with_last":project.complete_with_last},|_|Ok(()))?;
         tx.commit()
     }
+    pub fn set_project_completion(
+        &mut self,
+        id: i64,
+        settings: super::task_actions::CompletionSettings,
+    ) -> Result<()> {
+        let tx = Write::begin(&mut self.conn)?;
+        let (approach, complete_with_last): (String, bool) = tx.query_row(
+            "SELECT completionApproach, completeWithLast FROM projects WHERE uniqueId=? AND uniqueId<>1 AND status='Active'",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let new_approach = settings.approach.to_string();
+        if approach != new_approach || complete_with_last != settings.complete_with_last {
+            tx.execute(
+                "UPDATE projects SET completionApproach=?, completeWithLast=? WHERE uniqueId=?",
+                rusqlite::params![new_approach, settings.complete_with_last, id],
+            )?;
+        }
+        tx.commit()
+    }
+
     pub fn rename_folder(&mut self, id: i64, name: &str) -> Result<()> {
         let tx = Write::begin(&mut self.conn)?;
         tx.query_row(
