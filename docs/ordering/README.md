@@ -11,8 +11,8 @@ Use **Parallel** for actions you can do in any order. Use **Sequential** when th
 
 ## Set the order
 
-1. On Mac, select a project in the project sidebar or select a parent task in its outline.
-2. Open **Details** from the title bar or press **⌘I**.
+1. Open **Projects** and select a project or find a parent task in its outline.
+2. On Mac, select the item and open **Details** from the title bar or press **⌘I**. On iPhone, tap the project settings icon or choose **Task details** from the parent task’s row menu.
 3. Choose **Parallel** or **Sequential** under **Task order** for a project or **Subtask order** for a parent task. The change saves automatically.
 4. Drag siblings into the order you want. Use **Available** to see which actions you can start.
 

@@ -1,6 +1,6 @@
 # TheFlow
 
-**A local-first task planner for Mac.** Capture commitments in Inbox, organize projects and subtasks, and use Available to find the work you can do now. Review keeps project plans current, and Forecast brings scheduled work and calendar events into one scrollable agenda.
+**A local-first task planner for Mac and iPhone.** Capture commitments in Inbox, organize projects and subtasks, and use Available to find the work you can do now. Review keeps project plans current, and Forecast brings scheduled work and calendar events into one scrollable agenda.
 
 TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://gettingthingsdone.com/what-is-gtd/).
 
@@ -15,6 +15,7 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 | [Calendars and Forecast](docs/forecast/README.md) | Choose calendars on Mac and see their events alongside your tasks. |
 | [Links and email in Notes](docs/notes/README.md) | Paste web links and drag a message from Apple Mail into a task or project. |
 | [Deferred dates and due dates](docs/dates/README.md) | Set availability and deadlines, use date shortcuts, and schedule repeating work. |
+| [Sync Mac and iPhone](docs/sync.md) | Set up a self-hosted sync server, connect both apps, and turn on automatic sync. |
 
 ## From capture to next action
 
@@ -33,6 +34,16 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 - Drag the divider beside the project, tag, or review list to resize it. Press **⌘F** to search or use **Appearance** in the title bar to choose a theme.
 - **Undo** and **Redo** are available across app restarts.
 
+## Sync your Mac and iPhone
+
+Open **Settings → Sync** on your Mac. Enter the HTTPS address and access token for your TheFlow sync server, then click **Sync now**. On iPhone, open the navigation menu, tap the Settings gear and open **Sync**. Enter the same address and token. Sync the Mac first when it already has the workspace you want on your phone.
+
+Turn on **Automatic sync** on each device to sync when you open the app, after local edits, and periodically while the app is active. The apps keep edits available offline and send them once a sync succeeds. See the [sync guide with screenshots](docs/sync.md) for server setup and troubleshooting.
+
+<img src="docs/images/iphone-project.png" alt="TheFlow iPhone layout with a kitchen garden project and nested tasks" width="230"> <img src="docs/images/iphone-forecast.png" alt="TheFlow iPhone Forecast with upcoming due and deferred tasks" width="230">
+
+*TheFlow on an iPhone-sized screen with sample tasks.*
+
 ## Run on macOS
 
 Install Xcode, Flutter with macOS desktop support, and Rust through rustup. From the repository root:
@@ -47,21 +58,21 @@ For a release build, run `flutter build macos --release` from the same directory
 
 ## Run on iPhone or iPad
 
-The Flutter iOS development target uses the same Rust/SQLite library as the Mac app. The first signed device run is still pending. Install the iOS tools in Xcode and enable Developer Mode on your device. From `client/`, run:
+The Flutter iOS target uses the same Rust/SQLite library as the Mac app. Install the iOS tools in Xcode and enable Developer Mode on your device. From `client/`, run:
 
 ```sh
 flutter pub get
-flutter build ios --config-only --debug --no-codesign
+flutter build ios --config-only --release --no-codesign
 open ios/Runner.xcworkspace
 ```
 
-In Xcode, select your development team under **Runner → Signing & Capabilities**, choose the connected iPhone or iPad, and click **Run**. Each device has its own local task database. See [Flutter’s iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for device preparation.
+In Xcode, select your development team under **Runner → Signing & Capabilities** and choose the connected iPhone or iPad as the destination. To install a build you can launch from the Home Screen, go to **Product → Scheme → Edit Scheme → Run**, set **Build Configuration** to **Release**, and click **Run**. See [Flutter’s iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for device preparation.
 
 ## Inside the repository
 
 | Location | What lives there |
 | --- | --- |
-| [client](client/) | Flutter workspace, Mac runner, and UI tests |
+| [client](client/) | Flutter workspace, Mac and iOS runners, and UI tests |
 | [src/db](src/db/) | Rust commands, recurrence, migrations, undo journal, and sync |
 | [db](db/) | SQLite schema migrations and standalone SQL queries |
 | [apple](apple/) | Separate SwiftUI prototype and companion Watch app |

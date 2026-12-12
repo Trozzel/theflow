@@ -8,6 +8,12 @@
 
 *Forecast with fictional tasks and calendar events.*
 
+## Check Forecast on iPhone
+
+Open the navigation menu and tap **Forecast** to see overdue tasks, due dates, and deferred dates. Tasks you schedule on the Mac appear here after [syncing both devices](../sync.md).
+
+<img src="../images/iphone-forecast.png" alt="TheFlow iPhone Forecast with due and deferred sample tasks grouped by day" width="270">
+
 ## Connect calendars on Mac
 
 1. Open **Settings** with **⌘,** and scroll to **Calendars**.
