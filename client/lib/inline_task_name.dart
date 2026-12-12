@@ -1,42 +1,55 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'capture_field.dart';
+
 class InlineTaskName extends StatefulWidget {
   const InlineTaskName({
     super.key,
     required this.name,
+    required this.tags,
     required this.enabled,
     required this.save,
+    this.onSelect,
   });
   final String name;
+  final Map<int, String> tags;
   final bool enabled;
-  final Future<bool> Function(String name) save;
+  final VoidCallback? onSelect;
+  final Future<bool> Function(String name, Set<int> tags, Set<String> newTags)
+  save;
 
   @override
   State<InlineTaskName> createState() => _InlineTaskNameState();
 }
 
 class _InlineTaskNameState extends State<InlineTaskName> {
-  final text = TextEditingController();
+  final draft = CaptureDraft();
   bool editing = false;
   bool saving = false;
   bool missingName = false;
 
   @override
   void dispose() {
-    text.dispose();
+    draft.text.dispose();
     super.dispose();
   }
 
   Future<void> submit() async {
-    final value = text.text.trim();
     if (saving || !widget.enabled) return;
-    if (value.isEmpty) {
+    final unchanged =
+        draft.text.text.trim() == widget.name &&
+        draft.tags.isEmpty &&
+        draft.newTags.isEmpty;
+    final resolved = draft.resolve(widget.tags);
+    if (!unchanged && resolved.name.isEmpty) {
       setState(() => missingName = true);
       return;
     }
     setState(() => saving = true);
-    final saved = value == widget.name || await widget.save(value);
+    final saved =
+        unchanged ||
+        await widget.save(resolved.name, resolved.tags, draft.newTags);
     if (mounted)
       setState(() {
         saving = false;
@@ -46,28 +59,32 @@ class _InlineTaskNameState extends State<InlineTaskName> {
 
   @override
   Widget build(BuildContext context) {
-    if (!editing)
+    if (!editing) {
+      void rename() {
+        draft.clear();
+        draft.text.value = TextEditingValue(
+          text: widget.name,
+          selection: TextSelection(
+            baseOffset: 0,
+            extentOffset: widget.name.length,
+          ),
+        );
+        setState(() {
+          editing = true;
+          missingName = false;
+        });
+      }
+
+      final select = widget.onSelect;
       return Tooltip(
-        message: 'Rename task',
+        message: select == null ? 'Rename task' : 'Double-click to rename task',
         child: InkWell(
-          onTap: widget.enabled
-              ? () {
-                  text.value = TextEditingValue(
-                    text: widget.name,
-                    selection: TextSelection(
-                      baseOffset: 0,
-                      extentOffset: widget.name.length,
-                    ),
-                  );
-                  setState(() {
-                    editing = true;
-                    missingName = false;
-                  });
-                }
-              : null,
+          onTap: select ?? (widget.enabled ? rename : null),
+          onDoubleTap: select != null && widget.enabled ? rename : null,
           child: Text(widget.name),
         ),
       );
+    }
     return Focus(
       onKeyEvent: (_, event) {
         if (event is KeyDownEvent &&
@@ -78,10 +95,13 @@ class _InlineTaskNameState extends State<InlineTaskName> {
         }
         return KeyEventResult.ignored;
       },
-      child: TextField(
-        controller: text,
+      child: CaptureField(
+        draft: draft,
+        projects: const [],
+        tags: widget.tags,
+        enabled: true,
         autofocus: true,
-        readOnly: saving,
+        readOnly: saving || !widget.enabled,
         decoration: InputDecoration(
           isDense: true,
           labelText: 'Task name',
@@ -92,10 +112,8 @@ class _InlineTaskNameState extends State<InlineTaskName> {
             icon: const Icon(Icons.check, size: 18),
           ),
         ),
-        onChanged: (_) {
-          if (missingName) setState(() => missingName = false);
-        },
-        onSubmitted: (_) => submit(),
+        onChanged: () => setState(() => missingName = false),
+        onSubmit: submit,
         onTapOutside: (_) {
           if (!saving) setState(() => editing = false);
         },

@@ -1,4 +1,7 @@
-use crate::db::{sqlite_db::Db, task_actions::CompletionSettings};
+use crate::db::{
+    sqlite_db::Db,
+    task_actions::{CompletionSettings, TaskDateField},
+};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -7,8 +10,17 @@ use std::ffi::{CStr, CString, c_char};
 #[serde(tag = "operation", rename_all = "snake_case")]
 enum Request {
     Appearance,
+    Preferences,
+    SetPreferences {
+        preferences: crate::db::app_config::AppPreferences,
+    },
     SetAppearance {
         value: String,
+    },
+    NormalizeDate {
+        input: String,
+        field: TaskDateField,
+        zone: Option<String>,
     },
     QuickEntry {
         #[serde(default)]
@@ -45,12 +57,18 @@ enum Request {
         zone: Option<String>,
         #[serde(default)]
         week: u32,
+        #[serde(default)]
+        agenda: bool,
         at: Option<DateTime<Utc>>,
     },
     Tags {
         zone: Option<String>,
     },
     ListTags,
+    AddTaskTag {
+        id: uuid::Uuid,
+        name: String,
+    },
     CreateTag {
         parent: Option<i64>,
         name: String,
@@ -94,6 +112,8 @@ enum Request {
     RenameTask {
         id: uuid::Uuid,
         name: String,
+        #[serde(flatten)]
+        added_tags: crate::db::task_actions::TaskTagAdditions,
     },
     DeleteTask {
         id: uuid::Uuid,
@@ -111,6 +131,7 @@ enum Request {
         repeat: crate::db::task_repeat::RepeatEdit,
         project: i64,
         name: String,
+        notes: Option<String>,
         settings: CompletionSettings,
         zone: String,
         due: crate::db::task_actions::TaskDateEdit,
@@ -164,8 +185,11 @@ enum Request {
     EditTask {
         id: uuid::Uuid,
         name: String,
+        notes: Option<String>,
         tags: Option<Vec<i64>>,
         completion: Option<CompletionSettings>,
+        #[serde(flatten)]
+        added_tags: crate::db::task_actions::TaskTagAdditions,
         #[serde(flatten)]
         edit: TaskScheduleEdit,
     },
@@ -244,9 +268,10 @@ fn render_tasks(
         .map(|row| {
             let task = row.task;
             Ok(json!({
-                "id": task.uuid, "key": task.unique_id, "name": task.name,
+                "id": task.uuid, "key": task.unique_id, "name": task.name, "notes": task.notes,
                 "project_name":row.project_name, "flagged":task.flagged, "due": task.due, "position": task.sort_order,
                 "due_local": local_date(task.due, zone), "deferred_local": local_date(task.deferred, zone),
+                "deferred_until": row.deferred_until,
                 "timezone": zone.name(), "repeat": db.task_repeat(task.repeat_schedule)?,
                 "tags": db.task_tags(task.unique_id)?, "project": task.project_id, "parent": task.parent_id, "active": matches!(task.status, crate::types::completable::shared::Status::Active),
                 "reason": row.reason, "blocker": row.blocker, "has_active_children": row.has_active_children,
@@ -277,13 +302,13 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             other => other.to_string(),
         })?}),
         Request::CanUndo => json!(db.can_undo()?),
-        Request::EditTask { id, name, completion, tags, edit } => {
+        Request::EditTask { id, name, notes, completion, tags, added_tags, edit } => {
             let zone = edit
                 .zone
                 .as_deref()
                 .and_then(|zone| zone.parse().ok())
                 .unwrap_or(db.config().time_zone);
-            db.edit_tagged_task(id, &name, [edit.due, edit.deferred], zone, edit.repeat, completion,tags)?;
+            db.edit_tagged_task_with_notes(id, &name, [edit.due, edit.deferred], zone, edit.repeat, completion, tags, notes.as_deref(), &added_tags)?;
             json!({})
         }
         Request::PreviewProject {project,at,edit} => {
@@ -317,7 +342,21 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             json!({})
         }
         Request::Appearance => json!(db.appearance()?),
+        Request::Preferences => json!(db.config().preferences),
+        Request::SetPreferences { preferences } => {
+            db.set_preferences(preferences)?;
+            json!({})
+        },
         Request::SetAppearance {value} => {db.set_appearance(&value)?;json!({})},
+        Request::NormalizeDate { input, field, zone } => {
+            let zone = zone
+                .as_deref()
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or(db.config().time_zone);
+            let local = field.parse_local(&input, zone, Utc::now(), &db.config().preferences)?;
+            json!(local.format("%Y-%m-%d %H:%M").to_string())
+        },
         Request::QuickEntry {name,project,tags,new_tags,zone,due,deferred} => {
             let zone=zone.as_deref().map(str::parse).transpose()?.unwrap_or(db.config().time_zone);
             json!(db.quick_entry_with_tags(&name,project,tags,new_tags,[due,deferred],zone)?)
@@ -328,14 +367,17 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
         Request::Projects => json!(
             db.workspace_projects()?
                 .into_iter()
-                .map(|(id, name)| { let project = db.get_project(id)?; Ok(json!({ "id":id,"name":name, "approach":project.completion_approach.to_string(),"complete_with_last":project.complete_with_last })) })
+                .map(|(id, name)| { let project = db.get_project(id)?; Ok(json!({ "id":id,"name":name, "notes":project.notes, "approach":project.completion_approach.to_string(),"complete_with_last":project.complete_with_last })) })
                 .collect::<rusqlite::Result<Vec<_>>>()?
         ),
-        Request::RenameTask {id,name} => { db.rename_task(id,&name)?;json!({}) },
+        Request::RenameTask {id,name,added_tags} => {
+            db.rename_task_with_tags(id, &name, &added_tags)?;
+            json!({})
+        },
         Request::DeleteTask {id} => { db.delete_task_tree(id)?;json!({}) },
         Request::DropTask {id,at} => json!({"successor":db.drop_outline_task(id,at)?}),
         Request::CompleteProject {project,at} => {db.complete_project(project,at)?;json!({})},
-        Request::EditProject {project,name,settings,zone,due,deferred,repeat} => {db.edit_project(project,&name,[due,deferred],zone.parse()?,settings,repeat)?;json!({})},
+        Request::EditProject {project,name,notes,settings,zone,due,deferred,repeat} => {db.edit_project_with_notes(project,&name,[due,deferred],zone.parse()?,settings,repeat,notes.as_deref())?;json!({})},
         Request::Sidebar {zone} => {
             let zone=zone.as_deref().and_then(|s|s.parse().ok()).unwrap_or(db.config().time_zone);
             let mut rows=Vec::new();
@@ -399,10 +441,11 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
         }
         Request::History {zone} => {
             let zone = zone.as_deref().and_then(|s|s.parse().ok()).unwrap_or(db.config().time_zone);
-            let rows:Vec<_> = db.history_with_projects()?.into_iter().map(|(task,project)|json!({
+            let rows = db.history_with_projects()?.into_iter().map(|(task,project)|Ok(json!({
                 "id":task.uuid,"name":task.name,"project":project,"status":task.status.to_string(),
+                "notes":task.notes,"tags":db.task_tags(task.unique_id)?,
                 "modified_local":local_date(Some(task.modified),zone)
-            })).collect();
+            }))).collect::<rusqlite::Result<Vec<_>>>()?;
             json!(rows)
         }
         Request::Search {query,zone} => {
@@ -415,11 +458,16 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             render_tasks(&db,rows,zone.as_deref().and_then(|s|s.parse().ok()).unwrap_or(db.config().time_zone),true,false)?
         }
         Request::Inbox => active_tasks(&db, Some(1), db.config().time_zone, false,false)?,
-        Request::Forecast {zone,week,at} => {
+        Request::Forecast {zone,week,agenda,at} => {
             let zone = zone.as_deref().and_then(|s| s.parse().ok()).unwrap_or(db.config().time_zone);
             let today = at.unwrap_or_else(Utc::now).with_timezone(&zone).date_naive();
+            let week = if agenda { 0 } else { week };
             let start = today.checked_add_days(chrono::Days::new(u64::from(week)*7)).ok_or("Date out of range")?;
-            let end = start.checked_add_days(chrono::Days::new(7)).ok_or("Date out of range")?;
+            let end = if agenda {
+                None
+            } else {
+                Some(start.checked_add_days(chrono::Days::new(7)).ok_or("Date out of range")?)
+            };
             let all = active_tasks(&db,None,zone,true,false)?;
             let mut rows = Vec::new();
             for task in all.as_array().ok_or("Invalid task list")? {
@@ -427,7 +475,8 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
                 for (field,label) in [("due_local","Due"),("deferred_local","Deferred")] {
                     if let Some(s) = task[field].as_str() {
                         let day = chrono::NaiveDateTime::parse_from_str(s,"%Y-%m-%d %H:%M")?.date();
-                        if (day >= start && day < end) || (week == 0 && day < today && label == "Due") {
+                        if (day >= start && end.is_none_or(|end| day < end))
+                            || (week == 0 && day < today && label == "Due") {
                             events.entry(day).or_default().push(label);
                         }
                     }
@@ -444,6 +493,10 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             json!(rows)
         }
         Request::ListTags => json!(db.contexts()?.into_iter().map(|t| json!({"id":t.id,"name":t.name,"parent":t.parent_id})).collect::<Vec<_>>()),
+        Request::AddTaskTag {id, name} => {
+            db.add_task_tag(id, &name)?;
+            json!({})
+        },
         Request::CreateTag {name,parent} => json!(db.create_context(name.trim(),parent)?),
         Request::ReorderTag {tag,anchor,after} => { db.reorder_tag(tag,anchor,after)?;json!({}) },
         Request::MoveTag {tag,parent} => {db.move_tag(tag,parent)?; json!({})},
@@ -474,7 +527,7 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
         }
         Request::GetTask { id } => {
             let t = db.get_task(id)?;
-            json!({"id":id,"name":t.name,"due":t.due.map(|dt|dt.to_rfc3339()),"status":t.status.to_string()})
+            json!({"id":id,"name":t.name,"notes":t.notes,"due":t.due.map(|dt|dt.to_rfc3339()),"status":t.status.to_string()})
         }
     })
 }

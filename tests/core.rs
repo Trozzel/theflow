@@ -39,7 +39,10 @@ fn drop_then_complete_repeating_task_across_dst() {
         })
         .unwrap();
     assert!(series.is_some());
-    let uuid = db.get_task(task).unwrap().uuid.parse().unwrap();
+    let mut details = db.get_task(task).unwrap();
+    details.notes = Some("Use the park entrance.\nBring a bottle of water.".into());
+    db.update_task_details(&details).unwrap();
+    let uuid = details.uuid.parse().unwrap();
     use tf_scratch::db::task_actions::TaskDateEdit;
     let error = db
         .edit_task(uuid, "Walk", TaskDateEdit::Clear, TaskDateEdit::Keep)
@@ -56,6 +59,7 @@ fn drop_then_complete_repeating_task_across_dst() {
         "2026-03-08T13:00:00+00:00"
     );
     assert_eq!(successor.repeat_schedule, series);
+    assert_eq!(successor.notes, details.notes);
     assert!(db.undo().unwrap());
     assert!(db.redo().unwrap());
     let restored = db
@@ -65,6 +69,7 @@ fn drop_then_complete_repeating_task_across_dst() {
         .find(|t| t.uuid == successor.uuid)
         .unwrap();
     assert_eq!(restored.due, successor.due);
+    assert_eq!(restored.notes, successor.notes);
     let next = restored.unique_id;
     assert!(
         db.finish_task(task, Status::Dropped, date)
@@ -106,6 +111,12 @@ fn project_completion_copies_tasks_after_actual_completion() {
         .unwrap();
     let child = db.capture("Check receipts", Some(due)).unwrap();
     assert!(db.move_task(child, p, None, 0).unwrap());
+    let mut project = db.get_project(p).unwrap();
+    project.notes = Some("Use the monthly folder.".into());
+    db.update_project_details(&project).unwrap();
+    let mut task = db.get_task(child).unwrap();
+    task.notes = Some("Include online purchases.".into());
+    db.update_task_details(&task).unwrap();
     let next = db
         .finish_project(
             p,
@@ -117,6 +128,8 @@ fn project_completion_copies_tasks_after_actual_completion() {
     let copied = db.list_tasks(next, None).unwrap();
     assert_eq!(copied.len(), 1);
     assert_ne!(copied[0].unique_id, child);
+    assert_eq!(copied[0].notes, task.notes);
+    assert_eq!(db.get_project(next).unwrap().notes, project.notes);
     assert_eq!(
         copied[0].due.unwrap().to_rfc3339(),
         "2026-01-26T09:00:00+00:00"
@@ -698,16 +711,33 @@ fn outline_keeps_deferred_and_finished_branches_visible() {
         },
     )
     .unwrap();
-    let reason = |db: &Db, id| {
+    let outline_row = |db: &Db, id| {
         db.project_outline(project, at)
             .unwrap()
             .into_iter()
             .find(|row| row.task.unique_id == id)
             .unwrap()
-            .reason
     };
+    let reason = |db: &Db, id| outline_row(db, id).reason;
     assert_eq!(reason(&db, child).as_deref(), Some("deferred"));
+    assert_eq!(
+        outline_row(&db, child).deferred_until,
+        db.get_task(first).unwrap().deferred
+    );
     assert_eq!(reason(&db, next).as_deref(), Some("sequence"));
+    let next_uuid = db.get_task(next).unwrap().uuid.parse().unwrap();
+    db.edit_task(
+        next_uuid,
+        "Later",
+        TaskDateEdit::Keep,
+        TaskDateEdit::Set { local: "2026-12-09 10:00".into() },
+    )
+    .unwrap();
+    assert_eq!(reason(&db, next).as_deref(), Some("sequence"));
+    assert_eq!(
+        outline_row(&db, next).deferred_until,
+        db.get_task(next).unwrap().deferred
+    );
     db.set_project_completion(
         project,
         CompletionSettings {
@@ -1121,6 +1151,29 @@ fn reviews_use_calendar_days_and_survive_undo_redo() {
     assert!(db.redo().unwrap());
     db.review_project(id, 5, false, today).unwrap();
     assert_eq!(db.project_reviews(today).unwrap()[0]["next"], "2026-03-12");
+}
+
+#[test]
+fn adding_a_tag_to_an_existing_task_is_atomic_and_undoable() {
+    let mut db = Db::connect(":memory:").unwrap();
+    let id = db.capture("Compare prices", None).unwrap();
+    let uuid = db.get_task(id).unwrap().uuid.parse().unwrap();
+    assert!(db.add_task_tag(uuid::Uuid::new_v4(), "Unassigned").is_err());
+    assert!(db.contexts().unwrap().is_empty());
+
+    db.add_task_tag(uuid, "  Research  ").unwrap();
+    let tag = db.contexts().unwrap().pop().unwrap();
+    assert_eq!(tag.name, "Research");
+    assert_eq!(db.task_tags(id).unwrap(), vec![tag.id]);
+    db.add_task_tag(uuid, "research").unwrap();
+    assert_eq!(db.contexts().unwrap().len(), 1);
+
+    assert!(db.undo().unwrap());
+    assert!(db.get_task(id).is_ok());
+    assert!(db.contexts().unwrap().is_empty());
+    assert!(db.task_tags(id).unwrap().is_empty());
+    assert!(db.redo().unwrap());
+    assert_eq!(db.task_tags(id).unwrap(), vec![db.contexts().unwrap()[0].id]);
 }
 
 #[test]

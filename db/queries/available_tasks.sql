@@ -9,7 +9,7 @@ siblings AS (
     ) AS firstId
     FROM scoped WHERE status = 'Active'
 ),
-outline(id, reason, blocker) AS (
+outline(id, reason, blocker, deferredUntil) AS (
     SELECT t.uniqueId,
         CASE
             WHEN t.status <> 'Active' OR p.status <> 'Active' THEN 'inactive'
@@ -20,6 +20,11 @@ outline(id, reason, blocker) AS (
         CASE
             WHEN p.uniqueId <> 1 AND p.completionApproach = 'Sequential' AND s.firstId <> t.uniqueId THEN s.firstId
             WHEN julianday(t.[deferred]) > julianday(:at) THEN t.uniqueId
+        END,
+        CASE
+            WHEN julianday(p.[deferred]) > COALESCE(julianday(t.[deferred]), 0)
+                THEN p.[deferred]
+            ELSE t.[deferred]
         END
     FROM scoped t JOIN projects p ON p.uniqueId = t.projectId
     LEFT JOIN siblings s ON s.uniqueId = t.uniqueId
@@ -37,6 +42,11 @@ outline(id, reason, blocker) AS (
             WHEN o.reason IS NOT NULL THEN o.blocker
             WHEN p.completionApproach = 'Sequential' AND s.firstId <> t.uniqueId THEN s.firstId
             WHEN julianday(t.[deferred]) > julianday(:at) THEN t.uniqueId
+        END,
+        CASE
+            WHEN julianday(o.deferredUntil) > COALESCE(julianday(t.[deferred]), 0)
+                THEN o.deferredUntil
+            ELSE t.[deferred]
         END
     FROM outline o JOIN scoped p ON p.uniqueId = o.id
     JOIN scoped t ON t.parentId = p.uniqueId AND t.projectId = p.projectId
@@ -48,7 +58,7 @@ visible(id, parentId) AS (
     SELECT t.uniqueId, t.parentId FROM scoped t JOIN visible v ON t.uniqueId = v.parentId
 ),
 rows AS (
-    SELECT t.*, o.reason, blocker.name AS blockerName,
+    SELECT t.*, o.reason, o.deferredUntil, blocker.name AS blockerName,
            EXISTS(SELECT 1 FROM scoped c WHERE c.parentId = t.uniqueId AND c.status = 'Active') AS hasActiveChildren
     FROM scoped t JOIN outline o ON o.id = t.uniqueId
     JOIN visible v ON v.id = t.uniqueId

@@ -1,5 +1,6 @@
 use super::{
     FromRow,
+    app_config::AppPreferences,
     raw_queries::*,
     sqlite_db::Db,
     task_repeat::{RepeatEdit, StoredRepeat},
@@ -7,11 +8,11 @@ use super::{
 use crate::types::{
     completable::{
         shared::{CompletionApproach, Status},
-        task::FullTaskRecord,
+        task::{FullTaskRecord, optional_date},
     },
     repeat_schedule::RepeatScheduleBasedOnDate,
 };
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use rusqlite::{Result, Transaction, named_params, params};
 
 pub struct OutlineTask {
@@ -19,6 +20,7 @@ pub struct OutlineTask {
     pub task: FullTaskRecord,
     pub reason: Option<String>,
     pub blocker: Option<String>,
+    pub deferred_until: Option<DateTime<Utc>>,
     pub has_active_children: bool,
 }
 
@@ -82,6 +84,7 @@ impl Db {
                         task: FullTaskRecord::from_row(row)?,
                         reason: row.get("reason")?,
                         blocker: row.get("blockerName")?,
+                        deferred_until: optional_date(row, "deferredUntil")?,
                         has_active_children: row.get("hasActiveChildren")?,
                     })
                 },
@@ -128,6 +131,15 @@ impl Db {
             .collect()
     }
     pub fn rename_task(&mut self, uuid: uuid::Uuid, name: &str) -> EditResult<()> {
+        self.rename_task_with_tags(uuid, name, &TaskTagAdditions::default())
+    }
+
+    pub(crate) fn rename_task_with_tags(
+        &mut self,
+        uuid: uuid::Uuid,
+        name: &str,
+        tags: &TaskTagAdditions,
+    ) -> EditResult<()> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Enter a task name.".into());
@@ -140,6 +152,7 @@ impl Db {
                 params![name, current.unique_id],
             )?;
         }
+        tags.attach(&tx, current.unique_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -283,8 +296,8 @@ fn copy_tree(
         })
         .transpose()
     };
-    let id=tx.query_row("INSERT INTO tasks(name,parentId,sortOrder,contextId,projectId,flagged,[deferred],due,repeatScheduleId,completionApproach,completeWithLast) VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING uniqueId",
-    params![task.name,parent,position,task.context_id,project,task.flagged,shifted(task.deferred)?,shifted(task.due)?,task.repeat_schedule,task.completion_approach.to_string(),task.complete_with_last],|r|r.get(0))?;
+    let id=tx.query_row("INSERT INTO tasks(name,parentId,sortOrder,contextId,projectId,flagged,[deferred],due,repeatScheduleId,completionApproach,completeWithLast,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING uniqueId",
+    params![task.name,parent,position,task.context_id,project,task.flagged,shifted(task.deferred)?,shifted(task.due)?,task.repeat_schedule,task.completion_approach.to_string(),task.complete_with_last,task.notes],|r|r.get(0))?;
     tx.execute(
         "INSERT INTO task_tags(taskId, contextId) SELECT ?,contextId FROM task_tags WHERE taskId=?",
         params![id, task.unique_id],
@@ -310,20 +323,105 @@ pub enum TaskDateEdit {
     },
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TaskDateField {
+    Due,
+    Deferred,
+}
+
+impl TaskDateField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Due => "Due",
+            Self::Deferred => "Deferred",
+        }
+    }
+
+    pub(crate) fn parse_local(
+        self,
+        input: &str,
+        zone: chrono_tz::Tz,
+        at: DateTime<Utc>,
+        preferences: &AppPreferences,
+    ) -> std::result::Result<NaiveDateTime, String> {
+        let invalid = || {
+            format!(
+                "Enter {} as YYYY-MM-DD HH:MM or try tomorrow at 4pm or next week.",
+                self.label()
+            )
+        };
+        let input = input.replace('@', " @ ").to_ascii_lowercase();
+        let mut parts = input.split_whitespace();
+        let word = parts.next().ok_or_else(invalid)?;
+        let today = at.with_timezone(&zone).date_naive();
+        let date = match word {
+            "today" | "tonight" => today,
+            "tomorrow" => today.checked_add_days(Days::new(1)).ok_or_else(invalid)?,
+            "next" if parts.next() == Some("week") => today
+                .checked_add_days(Days::new(
+                    7 - u64::from(today.weekday().num_days_from_monday()),
+                ))
+                .ok_or_else(invalid)?,
+            _ => NaiveDate::parse_from_str(word, "%Y-%m-%d").map_err(|_| invalid())?,
+        };
+        let time = match parts.next() {
+            Some(marker) => {
+                let clock = match marker {
+                    "at" | "@" => parts.next().ok_or_else(invalid)?,
+                    clock => clock,
+                };
+                parse_planner_time(clock, parts.next()).ok_or_else(invalid)?
+            }
+            None => {
+                let minutes = match (word, self) {
+                    ("tonight", _) => 20 * 60,
+                    (_, Self::Due) => preferences.due_minutes,
+                    (_, Self::Deferred) => preferences.deferred_minutes,
+                };
+                NaiveTime::from_num_seconds_from_midnight_opt(minutes * 60, 0)
+                    .ok_or_else(invalid)?
+            }
+        };
+        if parts.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(date.and_time(time))
+    }
+}
+
+fn parse_planner_time(clock: &str, suffix: Option<&str>) -> Option<NaiveTime> {
+    let (clock, period) = match suffix {
+        Some(period @ ("am" | "pm")) => (clock, period),
+        Some(_) => return None,
+        None if let Some(clock) = clock.strip_suffix("am") => (clock, "am"),
+        None if let Some(clock) = clock.strip_suffix("pm") => (clock, "pm"),
+        None => return NaiveTime::parse_from_str(clock, "%H:%M").ok(),
+    };
+    let clock = if clock.contains(':') {
+        clock.to_owned()
+    } else {
+        format!("{clock}:00")
+    };
+    NaiveTime::parse_from_str(&format!("{clock} {period}"), "%I:%M %p").ok()
+}
+
 impl TaskDateEdit {
     fn resolve(
         self,
         current: Option<DateTime<Utc>>,
         zone: chrono_tz::Tz,
-        field: &str,
+        field: TaskDateField,
+        at: DateTime<Utc>,
+        preferences: &AppPreferences,
     ) -> std::result::Result<Option<DateTime<Utc>>, String> {
-        use chrono::{LocalResult, NaiveDateTime, TimeZone};
+        use chrono::{LocalResult, TimeZone};
         match self {
             Self::Keep => Ok(current),
             Self::Clear => Ok(None),
             Self::Set { local } => {
-                let time = NaiveDateTime::parse_from_str(&local, "%Y-%m-%d %H:%M")
-                    .map_err(|_| format!("Enter {field} as YYYY-MM-DD HH:MM."))?;
+                let time = field.parse_local(&local, zone, at, preferences)?;
+                let field = field.label();
                 match zone.from_local_datetime(&time) {
                     LocalResult::Single(value) => Ok(Some(value.to_utc())),
                     LocalResult::Ambiguous(..) => Err(format!(
@@ -338,9 +436,75 @@ impl TaskDateEdit {
     }
 }
 
+#[cfg(test)]
+mod date_input_tests {
+    use super::{TaskDateEdit, TaskDateField};
+    use chrono::{DateTime, Utc};
+
+    #[test]
+    fn shortcuts_use_the_editing_zone_and_field_defaults() {
+        let db =
+            crate::db::sqlite_db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let preferences = &db.config().preferences;
+        let at: DateTime<Utc> = "2026-12-11T02:00:00Z".parse().unwrap();
+        let zone = chrono_tz::America::New_York;
+        for (input, field, expected) in [
+            (" Today ", TaskDateField::Due, "2026-12-10T21:30:00Z"),
+            ("tomorrow", TaskDateField::Deferred, "2026-12-11T11:00:00Z"),
+            ("tonight", TaskDateField::Deferred, "2026-12-11T01:00:00Z"),
+            ("tomorrow 09:15", TaskDateField::Due, "2026-12-11T14:15:00Z"),
+            ("2026-12-12", TaskDateField::Due, "2026-12-12T21:30:00Z"),
+            ("next week", TaskDateField::Deferred, "2026-12-14T11:00:00Z"),
+            (
+                "Next Week at 4pm",
+                TaskDateField::Due,
+                "2026-12-14T21:00:00Z",
+            ),
+            (
+                "tomorrow @ 4:30 PM",
+                TaskDateField::Due,
+                "2026-12-11T21:30:00Z",
+            ),
+            (
+                "tomorrow@12am",
+                TaskDateField::Deferred,
+                "2026-12-11T05:00:00Z",
+            ),
+            (
+                "tomorrow at 12pm",
+                TaskDateField::Due,
+                "2026-12-11T17:00:00Z",
+            ),
+        ] {
+            let edit = TaskDateEdit::Set {
+                local: input.into(),
+            };
+            assert_eq!(
+                edit.resolve(None, zone, field, at, preferences).unwrap(),
+                Some(expected.parse().unwrap()),
+                "{input}"
+            );
+        }
+        for input in [
+            "2026-02-31",
+            "tomorrow 25:00",
+            "today extra text",
+            "tomorrow at",
+            "next week @ 16pm",
+            "tomorrow @ 4pm 5pm",
+        ] {
+            assert!(
+                TaskDateField::Due
+                    .parse_local(input, zone, at, preferences)
+                    .is_err()
+            );
+        }
+    }
+}
+
 fn write_task_details(tx: &Transaction, task: &FullTaskRecord) -> Result<()> {
     tx.query_row(UPDATE_TASK_DETAILS,named_params!{
-            ":task_id":task.unique_id,":name":task.name,":context_id":task.context_id,
+            ":task_id":task.unique_id,":name":task.name,":notes":task.notes,":context_id":task.context_id,
             ":flagged":task.flagged,":deferred":task.deferred.map(|d|d.to_rfc3339()),
             ":due":task.due.map(|d|d.to_rfc3339()),":repeat_schedule_id":task.repeat_schedule,
             ":completion_approach":task.completion_approach.to_string(),":complete_with_last":task.complete_with_last
@@ -348,6 +512,74 @@ fn write_task_details(tx: &Transaction, task: &FullTaskRecord) -> Result<()> {
 }
 
 type EditResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn edited_notes(current: Option<String>, edit: Option<&str>) -> Option<String> {
+    match edit {
+        Some(text) if text.trim().is_empty() => None,
+        Some(text) => Some(text.to_owned()),
+        None => current,
+    }
+}
+
+fn find_or_create_tag(tx: &Transaction, name: &str) -> EditResult<i64> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a tag name.".into());
+    }
+    let ids = tx
+        .prepare(
+            "SELECT uniqueId FROM visible_contexts
+             WHERE parentId IS NULL AND lower(name) = lower(?)
+             ORDER BY uniqueId LIMIT 2",
+        )?
+        .query_map([name], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>>>()?;
+    match ids.as_slice() {
+        [] => Ok(tx.query_row(
+            CREATE_CONTEXT,
+            named_params! {":name": name, ":parent_id": None::<i64>},
+            |row| row.get(0),
+        )?),
+        [id] => Ok(*id),
+        _ => Err(format!("Multiple tags named {name}. Choose one from the list.").into()),
+    }
+}
+
+fn attach_task_tag(tx: &Transaction, task: i64, tag: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO task_tags (taskId, contextId)
+         SELECT ?1, ?2 WHERE NOT EXISTS (
+             SELECT 1 FROM task_contexts WHERE taskId = ?1 AND contextId = ?2
+         )",
+        params![task, tag],
+    )?;
+    Ok(())
+}
+
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct TaskTagAdditions {
+    #[serde(default)]
+    add_tags: Vec<i64>,
+    #[serde(default)]
+    new_tags: Vec<String>,
+}
+
+impl TaskTagAdditions {
+    fn is_empty(&self) -> bool {
+        self.add_tags.is_empty() && self.new_tags.is_empty()
+    }
+
+    fn attach(&self, tx: &Transaction, task: i64) -> EditResult<()> {
+        for &tag in &self.add_tags {
+            attach_task_tag(tx, task, tag)?;
+        }
+        for name in &self.new_tags {
+            let tag = find_or_create_tag(tx, name)?;
+            attach_task_tag(tx, task, tag)?;
+        }
+        Ok(())
+    }
+}
 
 fn active_task(conn: &rusqlite::Connection, id: uuid::Uuid) -> Result<FullTaskRecord> {
     conn.query_row(
@@ -361,10 +593,18 @@ fn edited_dates(
     task: &FullTaskRecord,
     [due, deferred]: [TaskDateEdit; 2],
     zone: chrono_tz::Tz,
+    at: DateTime<Utc>,
+    preferences: &AppPreferences,
 ) -> EditResult<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> {
     Ok((
-        due.resolve(task.due, zone, "Due")?,
-        deferred.resolve(task.deferred, zone, "Deferred")?,
+        due.resolve(task.due, zone, TaskDateField::Due, at, preferences)?,
+        deferred.resolve(
+            task.deferred,
+            zone,
+            TaskDateField::Deferred,
+            at,
+            preferences,
+        )?,
     ))
 }
 
@@ -447,6 +687,15 @@ impl Db {
             .collect()
     }
 
+    pub fn add_task_tag(&mut self, id: uuid::Uuid, name: &str) -> EditResult<()> {
+        let tx = super::journal::Write::begin(&mut self.conn)?;
+        let task = active_task(&tx, id)?;
+        let tag = find_or_create_tag(&tx, name)?;
+        attach_task_tag(&tx, task.unique_id, tag)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn edit_outline_task(
         &mut self,
         id: uuid::Uuid,
@@ -469,19 +718,46 @@ impl Db {
         completion: Option<CompletionSettings>,
         tags: Option<Vec<i64>>,
     ) -> EditResult<()> {
+        self.edit_tagged_task_with_notes(
+            id,
+            name,
+            dates,
+            zone,
+            repeat,
+            completion,
+            tags,
+            None,
+            &TaskTagAdditions::default(),
+        )
+    }
+
+    pub(crate) fn edit_tagged_task_with_notes(
+        &mut self,
+        id: uuid::Uuid,
+        name: &str,
+        dates: [TaskDateEdit; 2],
+        zone: chrono_tz::Tz,
+        repeat: RepeatEdit,
+        completion: Option<CompletionSettings>,
+        tags: Option<Vec<i64>>,
+        notes: Option<&str>,
+        added_tags: &TaskTagAdditions,
+    ) -> EditResult<()> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Enter a task name.".into());
         }
+        let preferences = &self.app_config.preferences;
         let tx = super::journal::Write::begin(&mut self.conn)?;
         let mut task = active_task(&tx, id)?;
+        let notes = edited_notes(task.notes.clone(), notes);
         let previous = (
             task.name.clone(),
             task.due,
             task.deferred,
             task.repeat_schedule,
         );
-        let (due, deferred) = edited_dates(&task, dates, zone)?;
+        let (due, deferred) = edited_dates(&task, dates, zone, Utc::now(), preferences)?;
         let change = edited_repeat(&tx, task.repeat_schedule, repeat, zone, due, deferred)?;
         task.repeat_schedule = match change {
             RepeatChange::Keep(_) => task.repeat_schedule,
@@ -498,6 +774,8 @@ impl Db {
         if previous == (name.to_owned(), due, deferred, task.repeat_schedule)
             && !completion_changed
             && tags.is_none()
+            && added_tags.is_empty()
+            && task.notes == notes
         {
             return Ok(());
         }
@@ -520,7 +798,9 @@ impl Db {
                 )?;
             }
         }
+        added_tags.attach(&tx, task.unique_id)?;
         task.name = name.into();
+        task.notes = notes;
         task.due = due;
         task.deferred = deferred;
         write_task_details(&tx, &task)?;
@@ -537,7 +817,7 @@ impl Db {
         at: DateTime<Utc>,
     ) -> EditResult<Option<[Option<DateTime<Utc>>; 2]>> {
         let task = active_task(&self.conn, id)?;
-        let (due, deferred) = edited_dates(&task, dates, zone)?;
+        let (due, deferred) = edited_dates(&task, dates, zone, at, &self.config().preferences)?;
         self.preview_dates(task.repeat_schedule, repeat, zone, due, deferred, at)
     }
 
@@ -550,12 +830,19 @@ impl Db {
         at: DateTime<Utc>,
     ) -> EditResult<Option<[Option<DateTime<Utc>>; 2]>> {
         let project = self.get_project(id)?;
+        let preferences = &self.config().preferences;
         self.preview_dates(
             project.repeat_schedule_id,
             repeat,
             zone,
-            due.resolve(project.due, zone, "Due")?,
-            deferred.resolve(project.deferred, zone, "Deferred")?,
+            due.resolve(project.due, zone, TaskDateField::Due, at, preferences)?,
+            deferred.resolve(
+                project.deferred,
+                zone,
+                TaskDateField::Deferred,
+                at,
+                preferences,
+            )?,
             at,
         )
     }
@@ -620,8 +907,10 @@ impl Db {
             return Err("Enter a task name.".into());
         }
         let default = self.config().default_complete_with_last;
-        let due = due.resolve(None, zone, "Due")?;
-        let deferred = deferred.resolve(None, zone, "Deferred")?;
+        let preferences = &self.config().preferences;
+        let at = Utc::now();
+        let due = due.resolve(None, zone, TaskDateField::Due, at, preferences)?;
+        let deferred = deferred.resolve(None, zone, TaskDateField::Deferred, at, preferences)?;
         let tx = super::journal::Write::begin(&mut self.conn)?;
         tx.query_row(
             "SELECT 1 FROM projects WHERE uniqueId=? AND status='Active'",
@@ -637,28 +926,7 @@ impl Db {
         }
         let mut tags: std::collections::BTreeSet<_> = tags.into_iter().collect();
         for name in new_tags {
-            let name = name.trim();
-            if name.is_empty() {
-                return Err("Enter a tag name.".into());
-            }
-            let mut matches=tx.prepare("SELECT uniqueId FROM visible_contexts WHERE parentId IS NULL AND lower(name)=lower(?) ORDER BY uniqueId LIMIT 2")?;
-            let ids = matches
-                .query_map([name], |row| row.get::<_, i64>(0))?
-                .collect::<Result<Vec<_>>>()?;
-            let id = match ids.as_slice() {
-                [] => tx.query_row(
-                    CREATE_CONTEXT,
-                    named_params! {":name":name,":parent_id":None::<i64>},
-                    |row| row.get(0),
-                )?,
-                [id] => *id,
-                _ => {
-                    return Err(
-                        format!("Multiple tags named {name}. Choose one from the list.").into(),
-                    );
-                }
-            };
-            tags.insert(id);
+            tags.insert(find_or_create_tag(&tx, &name)?);
         }
         for tag in tags {
             tx.execute(
@@ -697,20 +965,46 @@ impl Db {
         &mut self,
         id: i64,
         name: &str,
+        dates: [TaskDateEdit; 2],
+        zone: chrono_tz::Tz,
+        settings: CompletionSettings,
+        repeat: RepeatEdit,
+    ) -> EditResult<()> {
+        self.edit_project_with_notes(id, name, dates, zone, settings, repeat, None)
+    }
+
+    pub(crate) fn edit_project_with_notes(
+        &mut self,
+        id: i64,
+        name: &str,
         [due, deferred]: [TaskDateEdit; 2],
         zone: chrono_tz::Tz,
         settings: CompletionSettings,
         repeat: RepeatEdit,
+        notes: Option<&str>,
     ) -> EditResult<()> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Enter a project name.".into());
         }
+        let preferences = &self.app_config.preferences;
         let tx = super::journal::Write::begin(&mut self.conn)?;
-        let (old_due,old_deferred):(Option<String>,Option<String>)=tx.query_row("SELECT due,[deferred] FROM projects WHERE uniqueId=? AND uniqueId<>1 AND status='Active'",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let (old_due, old_deferred, old_notes) = tx.query_row(
+            "SELECT due, [deferred], notes FROM projects WHERE uniqueId=? AND uniqueId<>1 AND status='Active'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let notes = edited_notes(old_notes, notes);
         let parse = |s: Option<String>| s.map(|s| s.parse::<DateTime<Utc>>()).transpose();
-        let due = due.resolve(parse(old_due)?, zone, "Due")?;
-        let deferred = deferred.resolve(parse(old_deferred)?, zone, "Deferred")?;
+        let at = Utc::now();
+        let due = due.resolve(parse(old_due)?, zone, TaskDateField::Due, at, preferences)?;
+        let deferred = deferred.resolve(
+            parse(old_deferred)?,
+            zone,
+            TaskDateField::Deferred,
+            at,
+            preferences,
+        )?;
         let series = tx.query_row(
             "SELECT repeatScheduleId FROM projects WHERE uniqueId=?",
             [id],
@@ -721,8 +1015,8 @@ impl Db {
             RepeatChange::Remove => None,
             RepeatChange::Replace(schedule) => Some(schedule.insert(&tx)?),
         };
-        tx.execute("UPDATE projects SET name=?,due=?,[deferred]=?,completionApproach=?,completeWithLast=?,repeatScheduleId=? WHERE uniqueId=?",
-            params![name,due.map(|v|v.to_rfc3339()),deferred.map(|v|v.to_rfc3339()),settings.approach.to_string(),settings.complete_with_last,series,id])?;
+        tx.execute("UPDATE projects SET name=?,due=?,[deferred]=?,completionApproach=?,completeWithLast=?,repeatScheduleId=?,notes=? WHERE uniqueId=?",
+            params![name,due.map(|v|v.to_rfc3339()),deferred.map(|v|v.to_rfc3339()),settings.approach.to_string(),settings.complete_with_last,series,notes,id])?;
         tx.commit()?;
         Ok(())
     }
@@ -791,7 +1085,7 @@ fn finish_project_tx(
         })
         .transpose()
     };
-    let successor=tx.query_row("INSERT INTO projects(name,contextId,flagged,[deferred],due,repeatScheduleId,completionApproach,completeWithLast) SELECT name,contextId,flagged,?,?,repeatScheduleId,completionApproach,completeWithLast FROM projects WHERE uniqueId=? RETURNING uniqueId",params![shift(deferred)?,shift(due)?,id],|r|r.get(0))?;
+    let successor=tx.query_row("INSERT INTO projects(name,contextId,flagged,[deferred],due,repeatScheduleId,completionApproach,completeWithLast,notes) SELECT name,contextId,flagged,?,?,repeatScheduleId,completionApproach,completeWithLast,notes FROM projects WHERE uniqueId=? RETURNING uniqueId",params![shift(deferred)?,shift(due)?,id],|r|r.get(0))?;
     let (parent, position): (Option<i64>, i64) = tx.query_row(
         "SELECT parentFolderId,sortOrder+1 FROM sidebar_items WHERE projectId=?",
         [id],

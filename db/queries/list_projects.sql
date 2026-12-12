@@ -4,7 +4,7 @@ SELECT p.uniqueId, p.name, p.status,
        si.parentFolderId, si.sortOrder AS sidebarSortOrder,
        p.flagged, p.[deferred], p.due,
        p.completionApproach, p.completeWithLast,
-       p.repeatScheduleId
+       p.repeatScheduleId, p.notes
 FROM projects AS p
 LEFT JOIN contexts AS c ON c.uniqueId = p.contextId
 LEFT JOIN sidebar_items AS si ON si.projectId = p.uniqueId

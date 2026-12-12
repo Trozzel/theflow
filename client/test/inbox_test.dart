@@ -13,6 +13,11 @@ void main() {
   verifyInboxWorkflow();
 }
 
+Future<void> settleInspector(WidgetTester tester) async {
+  await tester.pump(const Duration(milliseconds: 800));
+  await tester.pumpAndSettle();
+}
+
 void verifyInboxWorkflow() {
   testWidgets('capture, reopen and complete an Inbox task', (tester) async {
     final directory = await Directory.systemTemp.createTemp('theflow-inbox-');
@@ -150,22 +155,35 @@ void verifyInboxWorkflow() {
     await tester.enterText(field('Name'), 'New name');
     await tester.enterText(field('Due'), '2026-12-12 15:00');
     await tester.enterText(field('Deferred'), '2026-12-11 09:00');
-    await tap(find.text('Save'));
+    await settleInspector(tester);
+    expect(
+      tester.widget<TextField>(field('Deferred')).focusNode!.hasFocus,
+      isTrue,
+    );
 
     await open();
-    expect(find.textContaining('Due 2026-12-12 15:00'), findsOneWidget);
-    expect(find.textContaining('Deferred 2026-12-11 09:00'), findsOneWidget);
+    expect(find.textContaining('Due 12/12/2026 3:00 PM'), findsOneWidget);
+    expect(find.textContaining('Deferred 12/11/2026 9:00 AM'), findsOneWidget);
     await tap(find.byTooltip('Actions for New name'));
     await tap(find.text('Task details').last);
     await tap(find.byTooltip('Clear due date'));
-    await tap(find.text('Save'));
+    await settleInspector(tester);
     expect((await db.list()).single.due, isNull);
     expect((await db.list()).single.deferred, '2026-12-11 09:00');
     await tap(find.byTooltip('Clear deferred date'));
-    await tap(find.text('Save'));
+    await settleInspector(tester);
     expect((await db.list()).single.deferred, isNull);
-    await tester.enterText(field('Name'), 'Discard me');
-    await tap(find.text('Cancel'));
+    await tester.scrollUntilVisible(
+      field('Name'),
+      -160,
+      scrollable: find.ancestor(
+        of: field('Deferred'),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.enterText(field('Name'), '');
+    await tap(find.byTooltip('Back to tasks'));
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
     await tap(find.text('Discard'));
     expect(find.text('New name'), findsOneWidget);
     await tap(find.byTooltip('Undo'));
@@ -246,7 +264,7 @@ void verifyInboxWorkflow() {
     await tap(find.text('Add repetition'));
     await tap(find.text('Tue'));
     await tap(find.text('Wed'));
-    await tap(find.text('Save'));
+    await settleInspector(tester);
 
     await open();
     expect((await db.list()).single.repeat?['zone'], 'America/New_York');
@@ -254,7 +272,7 @@ void verifyInboxWorkflow() {
     await tap(find.text('Task details').last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
-    expect(find.text('Due 2027-03-10 09:00'), findsOneWidget);
+    expect(find.text('Due 03/10/2027 9:00 AM'), findsOneWidget);
     await tap(find.byTooltip('Back to tasks'));
     await tap(find.byTooltip('Complete Weekly review'));
     expect((await db.list()).single.due, '2027-03-10 09:00');
@@ -291,7 +309,7 @@ void verifyInboxWorkflow() {
       await tap(find.byTooltip('Project settings'));
       await tap(find.text('Parallel'));
       await tap(find.text('Sequential'));
-      await tap(find.text('Save'));
+      await settleInspector(tester);
       expect(
         find.descendant(
           of: find.widgetWithText(ListTile, 'Wedding'),
@@ -483,14 +501,8 @@ void verifyInboxWorkflow() {
     await tap(find.byTooltip('Actions for Read 100%_draft'));
     await tap(find.text('Task details').last);
     await tester.enterText(field('Name'), 'Renamed');
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
-          .onPressed,
-      isNotNull,
-    );
-    await tap(find.text('Save'));
+    await settleInspector(tester);
+    expect(find.widgetWithText(FilledButton, 'Save'), findsNothing);
     expect(find.text('No matching tasks'), findsOneWidget);
     expect(
       tester.widget<TextField>(field('Search task names')).controller!.text,
@@ -542,14 +554,12 @@ void verifyInboxWorkflow() {
     await tester.enterText(field('Project name'), 'Evening');
     await tester.enterText(field('Due'), '2099-01-03 09:30');
     await tester.enterText(field('Deferred'), '2099-01-02 09:30');
-    await tester.pumpAndSettle();
-    await tap(find.text('Save'));
+    await tap(find.byTooltip('Back to tasks'));
     final saved = (await db.sidebar()).single.project!;
     expect(saved.name, 'Evening');
     expect(saved.deferred, '2099-01-02 09:30');
     expect(saved.due, '2099-01-03 09:30');
     expect(await db.planning('available'), isEmpty);
-    await tap(find.byTooltip('Back to tasks'));
     await tap(find.byTooltip('Actions for Wash dishes'));
     await tap(find.text('Drop task'));
     expect((await db.history()).single.status, 'Dropped');

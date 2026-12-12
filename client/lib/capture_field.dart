@@ -16,15 +16,11 @@ class CaptureDraft {
     project = null;
   }
 
-  Future<void> save(
-    InboxStore store,
-    List<Project> projects,
-    Map<int, String> names,
-    int fallback, {
-    String due = '',
-    String deferred = '',
-  }) async {
-    var destination = project ?? fallback;
+  ({String name, int? project, Set<int> tags}) resolve(
+    Map<int, String> names, {
+    List<Project> projects = const [],
+  }) {
+    var destination = project;
     final assigned = {...tags};
     final input = text.text;
     final title = StringBuffer();
@@ -59,14 +55,29 @@ class CaptureDraft {
       copied = marker.end + match.value.length;
     }
     title.write(input.substring(copied));
-    final name = title.toString().trim();
-    if (name.isEmpty) throw StateError('Enter a task name.');
+    return (
+      name: title.toString().trim(),
+      project: destination,
+      tags: assigned,
+    );
+  }
+
+  Future<void> save(
+    InboxStore store,
+    List<Project> projects,
+    Map<int, String> names,
+    int fallback, {
+    String due = '',
+    String deferred = '',
+  }) async {
+    final resolved = resolve(names, projects: projects);
+    if (resolved.name.isEmpty) throw StateError('Enter a task name.');
     await store.quickEntry(
-      name,
-      destination,
+      resolved.name,
+      resolved.project ?? fallback,
       due,
       deferred,
-      assigned,
+      resolved.tags,
       newTags: newTags,
     );
   }
@@ -91,28 +102,36 @@ class CaptureField extends StatefulWidget {
     required this.onChanged,
     required this.onSubmit,
     required this.decoration,
+    this.focusNode,
     this.autofocus = false,
     this.showAssignments = true,
+    this.readOnly = false,
+    this.onTapOutside,
   });
   final CaptureDraft draft;
   final List<Project> projects;
   final Map<int, String> tags;
-  final bool enabled, autofocus, showAssignments;
+  final bool enabled, autofocus, showAssignments, readOnly;
   final VoidCallback onChanged, onSubmit;
   final InputDecoration decoration;
+  final FocusNode? focusNode;
+  final TapRegionCallback? onTapOutside;
   @override
   State<CaptureField> createState() => _CaptureFieldState();
 }
 
 class _CaptureFieldState extends State<CaptureField> {
-  final focus = FocusNode();
+  final _localFocus = FocusNode();
+  FocusNode get focus => widget.focusNode ?? _localFocus;
+
   @override
   void dispose() {
-    focus.dispose();
+    _localFocus.dispose();
     super.dispose();
   }
 
   Iterable<_Choice> choices(TextEditingValue value) sync* {
+    if (widget.readOnly || !widget.enabled) return;
     final cursor = value.selection.extentOffset;
     if (cursor < 0 ||
         !value.selection.isCollapsed ||
@@ -160,6 +179,7 @@ class _CaptureFieldState extends State<CaptureField> {
   }
 
   void choose(_Choice choice) {
+    if (!widget.enabled || widget.readOnly) return;
     final draft = widget.draft;
     if (choice.project) {
       draft.project = choice.id;
@@ -201,27 +221,31 @@ class _CaptureFieldState extends State<CaptureField> {
                   controller: controller,
                   focusNode: node,
                   enabled: widget.enabled,
+                  readOnly: widget.readOnly,
                   autofocus: widget.autofocus,
                   decoration: widget.decoration,
                   onChanged: (_) => widget.onChanged(),
                   onSubmitted: (_) => widget.onSubmit(),
+                  onTapOutside: widget.onTapOutside,
                 ),
               ),
         ),
-        Wrap(
-          spacing: 4,
-          children: [
-            if (widget.showAssignments && draft.project != null)
-              chip(
-                '@${widget.projects.where((p) => p.id == draft.project).firstOrNull?.name ?? 'Project'}',
-                () => draft.project = null,
-              ),
-            if (widget.showAssignments)
-              for (final id in draft.tags)
-                chip('#${widget.tags[id]}', () => draft.tags.remove(id)),
-            for (final name in draft.newTags)
-              chip('#$name', () => draft.newTags.remove(name)),
-          ],
+        TextFieldTapRegion(
+          child: Wrap(
+            spacing: 4,
+            children: [
+              if (widget.showAssignments && draft.project != null)
+                chip(
+                  '@${widget.projects.where((p) => p.id == draft.project).firstOrNull?.name ?? 'Project'}',
+                  () => draft.project = null,
+                ),
+              if (widget.showAssignments)
+                for (final id in draft.tags)
+                  chip('#${widget.tags[id]}', () => draft.tags.remove(id)),
+              for (final name in draft.newTags)
+                chip('#$name', () => draft.newTags.remove(name)),
+            ],
+          ),
         ),
       ],
     );
@@ -229,7 +253,7 @@ class _CaptureFieldState extends State<CaptureField> {
 
   Widget chip(String label, VoidCallback remove) => InputChip(
     label: Text(label),
-    onDeleted: widget.enabled
+    onDeleted: widget.enabled && !widget.readOnly
         ? () {
             remove();
             widget.onChanged();

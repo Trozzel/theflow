@@ -13,6 +13,7 @@ pub struct Context {
 pub struct Project {
     pub id: i64,
     pub name: String,
+    pub notes: Option<String>,
     pub status: String,
     pub context_id: Option<i64>,
     pub flagged: bool,
@@ -36,6 +37,7 @@ impl Project {
         Ok(Self {
             id: r.get("uniqueId")?,
             name: r.get("name")?,
+            notes: r.get("notes")?,
             status: r.get("status")?,
             context_id: r.get("contextId")?,
             flagged: r.get("flagged")?,
@@ -75,7 +77,7 @@ impl Db {
     }
     pub fn update_project_details(&mut self, project: &Project) -> Result<()> {
         let tx = Write::begin(&mut self.conn)?;
-        tx.query_row(UPDATE_PROJECT_DETAILS,named_params!{":project_id":project.id,":name":project.name,":context_id":project.context_id,
+        tx.query_row(UPDATE_PROJECT_DETAILS,named_params!{":project_id":project.id,":name":project.name,":notes":project.notes,":context_id":project.context_id,
         ":flagged":project.flagged,":deferred":project.deferred.map(|d|d.to_rfc3339()),":due":project.due.map(|d|d.to_rfc3339()),
         ":completion_approach":project.completion_approach.to_string(),":complete_with_last":project.complete_with_last},|_|Ok(()))?;
         tx.commit()

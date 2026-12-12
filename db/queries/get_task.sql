@@ -1,5 +1,5 @@
 -- Parameter: :task_id
-SELECT t.uuid,t.uniqueId, t.name, t.projectId, t.parentId,
+SELECT t.uuid,t.uniqueId, t.name, t.projectId, t.parentId, t.notes,
        t.contextId, c.name AS contextName,
        t.sortOrder, t.status, t.flagged,
        t.[deferred], t.due, t.created, t.modified,

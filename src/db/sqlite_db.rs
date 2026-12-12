@@ -3,7 +3,7 @@ use super::queries::query_shift_tasks;
 use super::raw_queries::*;
 use crate::DbInt;
 use crate::db::FromRow;
-use crate::db::app_config::AppConfig;
+use crate::db::app_config::{AppConfig, AppPreferences};
 use crate::db::queries::query_create_repeat_schedule;
 use crate::types::completable::task::CreateTaskRecord;
 use rusqlite::Transaction;
@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 
 pub struct Db {
     pub(super) conn: Connection,
-    app_config: AppConfig,
+    pub(super) app_config: AppConfig,
 }
 
 impl Db {
@@ -45,7 +45,7 @@ impl Db {
             }
             tx.execute_batch(include_str!("../../db/migrations/001.sql"))?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=9).contains(&version) {
+        } else if !(1..=12).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version < 2 {
@@ -80,6 +80,18 @@ impl Db {
             tx.execute_batch(include_str!("../../db/migrations/009.sql"))?;
             tx.pragma_update(None, "user_version", 9)?;
         }
+        if version < 10 {
+            tx.execute_batch(include_str!("../../db/migrations/010.sql"))?;
+            tx.pragma_update(None, "user_version", 10)?;
+        }
+        if version < 11 {
+            tx.execute_batch(include_str!("../../db/migrations/011.sql"))?;
+            tx.pragma_update(None, "user_version", 11)?;
+        }
+        if version < 12 {
+            tx.execute_batch(include_str!("../../db/migrations/012.sql"))?;
+            tx.pragma_update(None, "user_version", 12)?;
+        }
         tx.commit()?;
         let app_config = conn.query_row(GET_APP_CONFIG, [], |row| AppConfig::from_row(row))?;
         Ok(Self { conn, app_config })
@@ -87,6 +99,21 @@ impl Db {
 
     pub fn config(&self) -> &AppConfig {
         &self.app_config
+    }
+
+    pub fn set_preferences(&mut self, preferences: AppPreferences) -> rusqlite::Result<()> {
+        self.conn.execute(
+            UPDATE_APP_PREFERENCES,
+            named_params! {
+                ":locale": preferences.locale,
+                ":due_minutes": preferences.due_minutes,
+                ":deferred_minutes": preferences.deferred_minutes,
+                ":text_size": preferences.text_size,
+                ":enter_creates_next": preferences.enter_creates_next,
+            },
+        )?;
+        self.app_config.preferences = preferences;
+        Ok(())
     }
 
     pub fn appearance(&self) -> rusqlite::Result<String> {

@@ -37,6 +37,44 @@ Object? _dispatch(String path, Map<String, Object?> command) {
 
 enum CompletionApproach { parallel, sequential }
 
+enum PlannerDateKind {
+  due('Due'),
+  deferred('Deferred');
+
+  const PlannerDateKind(this.label);
+  final String label;
+}
+
+class AppPreferences {
+  const AppPreferences({
+    this.locale,
+    this.dueMinutes = 16 * 60 + 30,
+    this.deferredMinutes = 6 * 60,
+    this.textSize = 100,
+    this.enterCreatesNext = false,
+  });
+
+  final String? locale;
+  final int dueMinutes, deferredMinutes, textSize;
+  final bool enterCreatesNext;
+
+  factory AppPreferences.fromJson(Map row) => AppPreferences(
+    locale: row['locale'],
+    dueMinutes: row['due_minutes'],
+    deferredMinutes: row['deferred_minutes'],
+    textSize: row['text_size'],
+    enterCreatesNext: row['enter_creates_next'],
+  );
+
+  Map<String, Object?> toJson() => {
+    'locale': locale,
+    'due_minutes': dueMinutes,
+    'deferred_minutes': deferredMinutes,
+    'text_size': textSize,
+    'enter_creates_next': enterCreatesNext,
+  };
+}
+
 class CompletionSettings {
   const CompletionSettings(this.approach, this.completeWithLast);
   const CompletionSettings.parallel()
@@ -71,10 +109,12 @@ class CompletionSettings {
 class InboxTask implements RepeatOwner {
   final String id;
   final String name;
+  final String? notes;
   final int key;
   final int position;
   final String? due;
   final String? deferred;
+  final DateTime? deferredUntil;
   final String timezone;
   final Map<String, dynamic>? repeat;
   final String? forecastGroup;
@@ -92,10 +132,15 @@ class InboxTask implements RepeatOwner {
   InboxTask.fromJson(Map row)
     : id = row['id'],
       name = row['name'],
+      notes = row['notes'],
       key = row['key'],
       position = row['position'],
       due = row['due_local'],
       deferred = row['deferred_local'],
+      deferredUntil = switch (row['deferred_until']) {
+        final String value => DateTime.parse(value),
+        _ => null,
+      },
       timezone = row['timezone'],
       repeat = row['repeat'],
       forecastGroup = row['forecast_group'],
@@ -114,9 +159,13 @@ class InboxTask implements RepeatOwner {
 
 class HistoryTask {
   final String id, name, project, status, modifiedLocal;
+  final String? notes;
+  final Set<int> tags;
   HistoryTask.fromJson(Map row)
     : id = row['id'],
       name = row['name'],
+      notes = row['notes'],
+      tags = Set<int>.from(row['tags'] ?? []),
       project = row['project'],
       status = row['status'],
       modifiedLocal = row['modified_local'];
@@ -141,18 +190,20 @@ class Project implements RepeatOwner {
   String get timezone => zone;
   final int id;
   final String name;
+  final String? notes;
   final CompletionSettings completion;
   final String? due, deferred;
   final String zone;
   const Project(
     this.id,
-    this.name, [
+    this.name, {
     this.completion = const CompletionSettings.parallel(),
     this.due,
     this.deferred,
     this.zone = "UTC",
     this.repeat,
-  ]);
+    this.notes,
+  });
   static const inbox = Project(1, 'Inbox');
 }
 
@@ -184,11 +235,12 @@ class SidebarEntry {
           : Project(
               row['project'],
               row['name'],
-              CompletionSettings.fromJson(row),
-              row["due_local"],
-              row["deferred_local"],
-              row["zone"] ?? "UTC",
-              row["repeat"],
+              completion: CompletionSettings.fromJson(row),
+              due: row['due_local'],
+              deferred: row['deferred_local'],
+              zone: row['zone'] ?? 'UTC',
+              repeat: row['repeat'],
+              notes: row['notes'],
             );
 
   final int id;
@@ -236,12 +288,14 @@ class InboxStore {
   Future<List<InboxTask>> planning(
     String view, {
     int week = 0,
+    bool agenda = false,
     String query = "",
   }) async {
     final rows =
         await _call({
               'operation': view,
               'week': week,
+              if (view == 'forecast' && agenda) 'agenda': true,
               if (view == 'search') 'query': query,
               'zone': await _deviceZone(),
             })
@@ -277,11 +331,38 @@ class InboxStore {
     });
   }
 
+  Future<void> addTaskTag(String task, String name) async {
+    await _call({'operation': 'add_task_tag', 'id': task, 'name': name});
+  }
+
   Future<String> appearance() async =>
       await _call({'operation': 'appearance'}) as String;
   Future<void> setAppearance(String value) async {
     await _call({'operation': 'set_appearance', 'value': value});
   }
+
+  Future<AppPreferences> preferences() async =>
+      AppPreferences.fromJson(await _call({'operation': 'preferences'}) as Map);
+
+  Future<void> setPreferences(AppPreferences value) async {
+    await _call({
+      'operation': 'set_preferences',
+      'preferences': value.toJson(),
+    });
+  }
+
+  Future<String> normalizeDate(
+    PlannerDateKind field,
+    String input, {
+    String? zone,
+  }) async =>
+      await _call({
+            'operation': 'normalize_date',
+            'field': field.name,
+            'input': input,
+            'zone': zone ?? await _deviceZone(),
+          })
+          as String;
 
   Future<void> quickEntry(
     String name,
@@ -358,7 +439,12 @@ class InboxStore {
     return [
       Project.inbox,
       for (final row in rows)
-        Project(row['id'], row['name'], CompletionSettings.fromJson(row)),
+        Project(
+          row['id'],
+          row['name'],
+          completion: CompletionSettings.fromJson(row),
+          notes: row['notes'],
+        ),
     ];
   }
 
@@ -460,8 +546,19 @@ class InboxStore {
     return {'kind': 'set', 'local': value};
   }
 
-  Future<void> renameTask(String id, String name) async {
-    await _call({'operation': 'rename_task', 'id': id, 'name': name});
+  Future<void> renameTask(
+    String id,
+    String name, {
+    Set<int> tags = const {},
+    Set<String> newTags = const {},
+  }) async {
+    await _call({
+      'operation': 'rename_task',
+      'id': id,
+      'name': name,
+      'add_tags': tags.toList(),
+      'new_tags': newTags.toList(),
+    });
   }
 
   Future<void> deleteTask(String id) async {
@@ -489,14 +586,16 @@ class InboxStore {
     String name,
     String due,
     String deferred,
-    CompletionSettings settings, [
+    CompletionSettings settings, {
     Map<String, Object?> repeat = const {'kind': 'keep'},
-  ]) async {
+    String? notes,
+  }) async {
     await _call({
       'operation': 'edit_project',
       'repeat': repeat,
       'project': project.id,
       'name': name,
+      if (notes != null) 'notes': notes,
       'due': change(project.due, due.trim()),
       'deferred': change(project.deferred, deferred.trim()),
       'zone': project.zone,
@@ -527,12 +626,18 @@ class InboxStore {
     String deferred, {
     Map<String, Object?> repeat = const {'kind': 'keep'},
     Set<int>? tags,
+    Set<int> addTags = const {},
+    Set<String> newTags = const {},
     CompletionSettings? completion,
+    String? notes,
   }) async {
     await _call({
       'operation': 'edit_task',
       'name': name,
+      if (notes != null) 'notes': notes,
       'tags': tags?.toList(),
+      'add_tags': addTags.toList(),
+      'new_tags': newTags.toList(),
       'completion': completion?.toJson(),
       ..._scheduleEdit(task, due, deferred, repeat),
     });

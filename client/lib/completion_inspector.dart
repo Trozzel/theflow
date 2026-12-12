@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'inbox_store.dart';
+import 'notes.dart';
 import 'planner_date_field.dart';
 import 'repeat_editor.dart';
 
@@ -69,20 +70,26 @@ class CompletionControls extends StatelessWidget {
 }
 
 class ProjectDraft {
-  ProjectDraft(this.project)
-    : repeat = RepeatDraft(project),
+  ProjectDraft(this.project, {Object? fieldSession})
+    : fieldSession = fieldSession ?? Object(),
+      repeat = RepeatDraft(project),
       settings = project.completion,
       name = project.name,
+      notes = project.notes ?? '',
       due = project.due ?? '',
       deferred = project.deferred ?? '';
 
   final Project project;
+  final Object fieldSession;
   final RepeatDraft repeat;
   CompletionSettings settings;
 
-  String name, due, deferred;
+  String name, notes, due, deferred;
+  bool get notesChanged =>
+      (notes.trim().isEmpty ? null : notes) != project.notes;
   bool get dirty =>
       repeat.patch['kind'] != 'keep' ||
+      notesChanged ||
       settings != project.completion ||
       name.trim() != project.name ||
       due.trim() != (project.due ?? '') ||
@@ -94,10 +101,10 @@ class ProjectInspector extends StatelessWidget {
     super.key,
     required this.draft,
     required this.store,
+    required this.dateDefaults,
     required this.busy,
     required this.error,
     required this.onChanged,
-    required this.onSave,
     required this.onComplete,
     required this.onDraftChanged,
     required this.onClose,
@@ -106,10 +113,11 @@ class ProjectInspector extends StatelessWidget {
 
   final ProjectDraft draft;
   final InboxStore store;
+  final (int, int) dateDefaults;
   final bool busy;
   final String? error;
   final ValueChanged<CompletionSettings> onChanged;
-  final VoidCallback onSave, onComplete, onDraftChanged;
+  final VoidCallback onComplete, onDraftChanged;
   final VoidCallback onClose;
   final Widget? undoButton;
 
@@ -141,17 +149,28 @@ class ProjectInspector extends StatelessWidget {
               const SizedBox(height: 18),
               TextFormField(
                 initialValue: draft.name,
-                enabled: !busy,
+                readOnly: busy,
                 decoration: const InputDecoration(labelText: 'Project name'),
                 onChanged: (value) {
                   draft.name = value;
                   onDraftChanged();
                 },
               ),
+              const SizedBox(height: 12),
+              NoteEditor(
+                note: draft.notes,
+                readOnly: busy,
+                onChanged: (value) {
+                  draft.notes = value;
+                  onDraftChanged();
+                },
+              ),
               const SizedBox(height: 16),
               Text('Time zone  ${draft.project.zone}'),
               PlannerDateField(
-                label: 'Due',
+                kind: PlannerDateKind.due,
+                store: store,
+                zone: draft.project.zone,
                 value: draft.due,
                 enabled: !busy,
                 onChanged: (value) {
@@ -161,7 +180,9 @@ class ProjectInspector extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               PlannerDateField(
-                label: 'Deferred',
+                kind: PlannerDateKind.deferred,
+                store: store,
+                zone: draft.project.zone,
                 value: draft.deferred,
                 enabled: !busy,
                 onChanged: (value) {
@@ -175,6 +196,7 @@ class ProjectInspector extends StatelessWidget {
                 due: draft.due,
                 deferred: draft.deferred,
                 store: store,
+                dateDefaults: dateDefaults,
                 enabled: !busy,
                 onChanged: onDraftChanged,
               ),
@@ -193,37 +215,14 @@ class ProjectInspector extends StatelessWidget {
           ),
         ),
       ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (error != null)
-              Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            const SizedBox(height: 18),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: busy ? null : onClose,
-                  child: const Text('Cancel'),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  onPressed:
-                      !busy && draft.dirty && draft.name.trim().isNotEmpty
-                      ? onSave
-                      : null,
-                  child: const Text('Save'),
-                ),
-              ],
-            ),
-          ],
+      if (error != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+          child: Text(
+            error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
         ),
-      ),
     ],
   );
 }

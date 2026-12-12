@@ -5,11 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'inbox_store.dart';
-
-String calendarDate(DateTime date) =>
-    '${date.year.toString().padLeft(4, '0')}-${twoDigits(date.month)}-${twoDigits(date.day)}';
-
-String twoDigits(int value) => value.toString().padLeft(2, '0');
+import 'planner_dates.dart';
 
 class RepeatDraft {
   RepeatDraft(this.task) {
@@ -102,6 +98,7 @@ class RepeatEditor extends StatefulWidget {
     required this.due,
     required this.deferred,
     required this.store,
+    required this.dateDefaults,
     required this.enabled,
     required this.onChanged,
   });
@@ -110,6 +107,7 @@ class RepeatEditor extends StatefulWidget {
   final String due;
   final String deferred;
   final InboxStore store;
+  final (int, int) dateDefaults;
   final bool enabled;
   final VoidCallback onChanged;
 
@@ -121,6 +119,7 @@ class _RepeatEditorState extends State<RepeatEditor> {
   Timer? timer;
   String? previewKey;
   String? preview;
+  Map<String, dynamic>? previewDates;
   bool previewError = false;
 
   @override
@@ -144,12 +143,19 @@ class _RepeatEditorState extends State<RepeatEditor> {
   void refreshPreview() {
     final draft = widget.draft;
     final patch = draft.patch;
-    final key = jsonEncode([widget.due, widget.deferred, patch]);
+    final key = jsonEncode([
+      widget.due,
+      widget.deferred,
+      patch,
+      widget.dateDefaults.$1,
+      widget.dateDefaults.$2,
+    ]);
     if (previewKey == key) return;
     previewKey = key;
     timer?.cancel();
     previewError = false;
     preview = draft.fieldError;
+    previewDates = null;
     if (!draft.enabled || preview != null) return;
     final due = widget.due;
     final deferred = widget.deferred;
@@ -163,12 +169,8 @@ class _RepeatEditorState extends State<RepeatEditor> {
         );
         if (!mounted || previewKey != key) return;
         setState(() {
-          preview = next == null
-              ? 'No further occurrence'
-              : [
-                  if (next['due'] != null) 'Due ${next['due']}',
-                  if (next['deferred'] != null) 'Deferred ${next['deferred']}',
-                ].join('\n');
+          preview = next == null ? 'No further occurrence' : null;
+          previewDates = next;
         });
       } catch (error) {
         if (!mounted || previewKey != key) return;
@@ -217,7 +219,7 @@ class _RepeatEditorState extends State<RepeatEditor> {
     ValueChanged<String> change,
   ) => TextFormField(
     initialValue: value,
-    enabled: widget.enabled,
+    readOnly: !widget.enabled,
     keyboardType: TextInputType.number,
     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
     decoration: InputDecoration(
@@ -355,7 +357,10 @@ class _RepeatEditorState extends State<RepeatEditor> {
             OutlinedButton.icon(
               onPressed: widget.enabled ? selectEndDate : null,
               icon: const Icon(Icons.calendar_today),
-              label: Text(draft.endDate ?? 'Choose end date'),
+              label: Text(switch (draft.endDate) {
+                final date? => formatPlannerDate(context, date),
+                null => 'Choose end date',
+              }),
             ),
           if (draft.endKind == 'after')
             positiveNumber(
@@ -380,7 +385,15 @@ class _RepeatEditorState extends State<RepeatEditor> {
                   style: theme.textTheme.labelLarge,
                 ),
                 Text(
-                  preview ?? 'Calculating…',
+                  switch (previewDates) {
+                    final dates? => [
+                      if (dates['due'] case final String due)
+                        'Due ${formatPlannerDate(context, due)}',
+                      if (dates['deferred'] case final String deferred)
+                        'Deferred ${formatPlannerDate(context, deferred)}',
+                    ].join('\n'),
+                    null => preview ?? 'Calculating…',
+                  },
                   style: previewError || draft.fieldError != null
                       ? TextStyle(color: theme.colorScheme.error)
                       : null,

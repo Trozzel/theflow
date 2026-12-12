@@ -29,6 +29,7 @@ pub struct FullTaskRecord {
     pub uuid: String,
     pub unique_id: DbInt,
     pub name: String,
+    pub notes: Option<String>,
     pub parent_id: Option<DbInt>,
     pub sort_order: DbInt,
     pub status: Status,
@@ -50,6 +51,7 @@ impl FromRow for FullTaskRecord {
             uuid: row.get("uuid")?,
             unique_id: row.get("uniqueId")?,
             name: row.get("name")?,
+            notes: row.get("notes")?,
             parent_id: row.get("parentId")?,
             sort_order: row.get("sortOrder")?,
             status: row_to_status(&row)?,
@@ -94,7 +96,10 @@ fn row_to_status(row: &Row<'_>) -> rusqlite::Result<Status> {
     })
 }
 
-fn optional_date(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<CompletableDateTime>> {
+pub(crate) fn optional_date(
+    row: &Row<'_>,
+    column: &str,
+) -> rusqlite::Result<Option<CompletableDateTime>> {
     let index = row.as_ref().column_index(column)?;
     row.get::<_, Option<String>>(index)?
         .map(|s| {

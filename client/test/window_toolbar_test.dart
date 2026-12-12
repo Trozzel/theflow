@@ -20,6 +20,7 @@ void main() {
       final messenger = tester.binding.defaultBinaryMessenger;
       final modes = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setDetailsState') return null;
         if (call.method != 'configure') throw StateError(call.method);
         modes.add(call.arguments as String);
         return true;
@@ -66,7 +67,7 @@ void main() {
       await create;
       expect((await store.list()).single.name, 'Buy stamps');
       expect(await store.list(project.id), isEmpty);
-      expect(find.byTooltip('Project settings'), findsOneWidget);
+      expect(find.byTooltip('Project settings'), findsNothing);
 
       await invoke('search');
       expect(
@@ -87,4 +88,91 @@ void main() {
       );
     },
   );
+
+  testWidgets('title bar Details follows selection and toggles the inspector', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 820);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.binding.setSurfaceSize(const Size(1280, 820));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = await Directory.systemTemp.createTemp('theflow-details-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = InboxStore('${dir.path}/tasks.sqlite');
+    final project = await store.createProject('Garden');
+    await store.capture('Buy seeds', project.id);
+    await store.capture('Water plants', project.id);
+    const channel = MethodChannel('theflow/window_toolbar');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    Map? details;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'configure') return true;
+      if (call.method != 'setDetailsState') throw StateError(call.method);
+      details = call.arguments as Map;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+    await tester.pumpAndSettle();
+
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> toggle() async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('toggleDetails')),
+        null,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    expect(details, {'enabled': false, 'open': false});
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
+    expect(details, {'enabled': true, 'open': false});
+    await toggle();
+    expect(find.text('Project details'), findsOneWidget);
+    expect(details, {'enabled': true, 'open': true});
+    await toggle();
+    expect(find.text('Project details'), findsNothing);
+
+    await tap(find.text('Buy seeds'));
+    expect(find.text('Task details'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Task name'), findsNothing);
+    expect(
+      tester
+          .widget<ListTile>(find.widgetWithText(ListTile, 'Buy seeds'))
+          .selected,
+      isTrue,
+    );
+    await toggle();
+    expect(find.text('Task details'), findsOneWidget);
+    expect(details, {'enabled': true, 'open': true});
+
+    await tap(find.text('Water plants'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    final name = find.widgetWithText(TextField, 'Name');
+    expect(tester.widget<TextField>(name).controller!.text, 'Water plants');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Task details'), findsNothing);
+    expect(details, {'enabled': true, 'open': false});
+
+    await tap(find.widgetWithText(ListTile, 'Garden'));
+    await toggle();
+    expect(find.text('Project details'), findsOneWidget);
+    await toggle();
+    await tester.tap(find.text('Water plants'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('Water plants'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Task name'), findsOneWidget);
+  });
 }

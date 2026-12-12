@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'inbox_store.dart';
+import 'planner_dates.dart';
 import 'project_order_icon.dart';
 import 'row_menu.dart';
 
@@ -36,6 +37,7 @@ class WorkspaceSidebar extends StatefulWidget {
     required this.onDelete,
     required this.onToggle,
     required this.onMove,
+    this.onDropTask,
   });
 
   final List<WorkspaceTag> tags;
@@ -59,6 +61,7 @@ class WorkspaceSidebar extends StatefulWidget {
   final ValueChanged<SidebarEntry> onRename, onDelete;
   final ValueChanged<int> onToggle;
   final void Function(SidebarEntry, SidebarDestination, int?) onMove;
+  final void Function(InboxTask, Project)? onDropTask;
 
   @override
   State<WorkspaceSidebar> createState() => _WorkspaceSidebarState();
@@ -391,6 +394,43 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
     final project = entry.project;
     final indent = depth.clamp(0, 5) * 12.0;
     final actions = menu(entry);
+    Widget item(bool highlighted) => ListTile(
+      dense: true,
+      enabled: widget.enabled,
+      minLeadingWidth: 20,
+      horizontalTitleGap: 6,
+      contentPadding: const EdgeInsets.only(left: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      selected: project?.id == widget.selectedProject,
+      selectedTileColor: _selection,
+      tileColor: highlighted ? _selection : null,
+      selectedColor: Colors.white,
+      textColor: Colors.white70,
+      iconColor: _mint,
+      leading: folder == null
+          ? ProjectOrderIcon(project!.completion.approach)
+          : Tooltip(
+              message: '${closed ? 'Expand' : 'Collapse'} ${entry.name}',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    closed ? Icons.chevron_right : Icons.expand_more,
+                    size: 14,
+                  ),
+                  Icon(
+                    closed ? Icons.folder_outlined : Icons.folder_open_outlined,
+                    size: 18,
+                  ),
+                ],
+              ),
+            ),
+      title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+      trailing: actions,
+      onTap: folder != null
+          ? () => widget.onToggle(folder)
+          : () => widget.onSelect(project!),
+    );
     final tile = RowMenu(
       menu: actions,
       child: DragTarget<SidebarEntry>(
@@ -402,45 +442,21 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
           SidebarDestination.inside(folder),
           folder,
         ),
-        builder: (context, candidates, rejected) => ListTile(
-          dense: true,
-          enabled: widget.enabled,
-          minLeadingWidth: 20,
-          horizontalTitleGap: 6,
-          contentPadding: const EdgeInsets.only(left: 6),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          selected: project?.id == widget.selectedProject,
-          selectedTileColor: _selection,
-          tileColor: candidates.isEmpty ? null : _selection,
-          selectedColor: Colors.white,
-          textColor: Colors.white70,
-          iconColor: _mint,
-          leading: folder == null
-              ? ProjectOrderIcon(project!.completion.approach)
-              : Tooltip(
-                  message: '${closed ? 'Expand' : 'Collapse'} ${entry.name}',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        closed ? Icons.chevron_right : Icons.expand_more,
-                        size: 14,
-                      ),
-                      Icon(
-                        closed
-                            ? Icons.folder_outlined
-                            : Icons.folder_open_outlined,
-                        size: 18,
-                      ),
-                    ],
-                  ),
-                ),
-          title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-          trailing: actions,
-          onTap: folder != null
-              ? () => widget.onToggle(folder)
-              : () => widget.onSelect(project!),
-        ),
+        builder: (context, candidates, rejected) {
+          final dropTask = widget.onDropTask;
+          if (project == null || dropTask == null) {
+            return item(candidates.isNotEmpty);
+          }
+          return DragTarget<InboxTask>(
+            key: ValueKey('inbox-project-drop-${project.id}'),
+            onWillAcceptWithDetails: (details) =>
+                widget.canOrganize &&
+                details.data.project == Project.inbox.id &&
+                details.data.active,
+            onAcceptWithDetails: (details) => dropTask(details.data, project),
+            builder: (_, tasks, _) => item(tasks.isNotEmpty),
+          );
+        },
       ),
     );
     return Padding(
@@ -497,7 +513,13 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
             children: [
               Expanded(
                 child: CustomScrollView(
-                  key: PageStorageKey(widget.showTags ? 'tags' : 'projects'),
+                  key: PageStorageKey(
+                    widget.onDropTask != null
+                        ? 'inbox-projects'
+                        : widget.showTags
+                        ? 'tags'
+                        : 'projects',
+                  ),
                   primary: false,
                   slivers: [
                     const SliverToBoxAdapter(child: SizedBox(height: 18)),
@@ -507,12 +529,14 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
                       SliverToBoxAdapter(
                         child: Row(
                           children: [
-                            const Expanded(
+                            Expanded(
                               child: Padding(
-                                padding: EdgeInsets.only(left: 12),
+                                padding: const EdgeInsets.only(left: 12),
                                 child: Text(
-                                  'Projects',
-                                  style: TextStyle(
+                                  widget.onDropTask == null
+                                      ? 'Projects'
+                                      : 'File in project',
+                                  style: const TextStyle(
                                     color: _mint,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -541,6 +565,19 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
                           ],
                         ),
                       ),
+                      if (widget.onDropTask != null && rows.isNotEmpty)
+                        const SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(12, 0, 8, 8),
+                            child: Text(
+                              'Drag a task name onto a project.',
+                              style: TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ),
                       SliverList.builder(
                         itemCount: rows.length,
                         itemBuilder: (_, index) {
@@ -592,6 +629,7 @@ class PerspectiveRail extends StatelessWidget {
     required this.onQuickEntry,
     required this.appearance,
     required this.onAppearance,
+    required this.onSettings,
   });
 
   static const width = 82.0;
@@ -601,6 +639,7 @@ class PerspectiveRail extends StatelessWidget {
   final VoidCallback onQuickEntry;
   final ThemeMode appearance;
   final ValueChanged<ThemeMode> onAppearance;
+  final VoidCallback onSettings;
 
   Widget _label(String label, IconData icon, {bool selected = false}) => Column(
     mainAxisSize: MainAxisSize.min,
@@ -680,6 +719,11 @@ class PerspectiveRail extends StatelessWidget {
                 child: _label('Appearance', Icons.brightness_6_outlined),
               ),
             ),
+            IconButton(
+              tooltip: 'Settings (⌘,)',
+              icon: const Icon(Icons.settings_outlined, color: _mint),
+              onPressed: enabled ? onSettings : null,
+            ),
           ],
         ],
       ),
@@ -712,7 +756,9 @@ class ReviewSidebar extends StatelessWidget {
       selectedTileColor: _selection,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       title: Text(review.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-      subtitle: review.due ? null : Text('Next ${review.next}'),
+      subtitle: review.due
+          ? null
+          : Text('Next ${formatPlannerDate(context, review.next)}'),
       onTap: enabled ? () => onSelect(review) : null,
     );
     return Material(

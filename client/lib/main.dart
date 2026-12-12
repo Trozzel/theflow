@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -13,6 +14,10 @@ import 'completion_inspector.dart';
 import 'task_inspector.dart';
 import 'inline_task_name.dart';
 import 'workspace_sidebar.dart';
+import 'settings.dart';
+import 'planner_dates.dart';
+import 'notes.dart';
+import 'forecast_agenda.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,10 +33,29 @@ class TheFlowApp extends StatefulWidget {
 
 class _TheFlowAppState extends State<TheFlowApp> {
   ThemeMode mode = ThemeMode.system;
+  AppPreferences preferences = const AppPreferences();
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'TheFlow',
     debugShowCheckedModeBanner: false,
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
+    supportedLocales: settingsLocales.keys.map(settingsLocale),
+    locale: settingsLocales.containsKey(preferences.locale)
+        ? settingsLocale(preferences.locale!)
+        : null,
+    localeListResolutionCallback: (preferred, _) => preferred
+        ?.where(GlobalMaterialLocalizations.delegate.isSupported)
+        .firstOrNull,
+    builder: (context, child) {
+      final media = MediaQuery.of(context);
+      return MediaQuery(
+        data: media.copyWith(
+          textScaler: AppTextScaler(media.textScaler, preferences.textSize),
+        ),
+        child: child!,
+      );
+    },
     themeMode: mode,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: _pine, surface: _paper),
@@ -49,6 +73,7 @@ class _TheFlowAppState extends State<TheFlowApp> {
       onAppearance: (value) {
         if (value != mode) setState(() => mode = value);
       },
+      onPreferences: (value) => setState(() => preferences = value),
     ),
   );
 }
@@ -67,8 +92,14 @@ const _maxSidebarWidth = 420.0;
 const _minTaskPaneWidth = 400.0;
 
 class Inbox extends StatefulWidget {
-  const Inbox({super.key, required this.openStore, this.onAppearance});
+  const Inbox({
+    super.key,
+    required this.openStore,
+    this.onAppearance,
+    this.onPreferences,
+  });
   final ValueChanged<ThemeMode>? onAppearance;
+  final ValueChanged<AppPreferences>? onPreferences;
   final Future<InboxStore> Function() openStore;
 
   @override
@@ -78,9 +109,11 @@ class Inbox extends StatefulWidget {
 class _InboxState extends State<Inbox> {
   double sidebarWidth = 216;
   ThemeMode appearance = ThemeMode.system;
-  bool appearanceLoaded = false;
+  AppPreferences preferences = const AppPreferences();
+  bool settingsLoaded = false;
   bool nativeToolbar = false;
   static const windowToolbar = MethodChannel('theflow/window_toolbar');
+  ({bool enabled, bool open})? lastDetailsState;
 
   Future<void> configureToolbar() async {
     try {
@@ -102,6 +135,10 @@ class _InboxState extends State<Inbox> {
         await quickEntry();
       case 'search':
         await selectView('Search');
+      case 'toggleDetails':
+        await toggleDetails();
+      case 'settings':
+        await openSettings();
       case 'selectAppearance':
         await setAppearance(ThemeMode.values.byName(call.arguments as String));
     }
@@ -118,14 +155,16 @@ class _InboxState extends State<Inbox> {
   Map<int, String> tags = {};
   int? tagFilter;
   bool untaggedOnly = false;
-  int forecastWeek = 0;
+  int calendarRevision = 0;
   List<HistoryTask> history = [];
   String historyFilter = 'All';
   final searchText = TextEditingController();
   final searchFocus = FocusNode();
   bool searchPending = false;
   Timer? clock;
+  Timer? deferralClock;
   final captureDraft = CaptureDraft();
+  final captureFocus = FocusNode();
   InboxStore? store;
   List<InboxTask> tasks = [];
   Project? selectedProject;
@@ -152,10 +191,43 @@ class _InboxState extends State<Inbox> {
 
   TaskDraft? draft;
   ProjectDraft? projectDraft;
+  Timer? inspectorSaveTimer;
+  Future<void>? inspectorWrite;
   final collapsed = <String>{};
 
   bool get hasUnsavedChanges =>
       draft?.dirty == true || projectDraft?.dirty == true;
+
+  bool get inspectorOpen => draft != null || projectDraft != null;
+
+  InboxTask? get selectedTask => rowKeys[selectedRow]?.currentContext == null
+      ? null
+      : tasks
+            .where((task) => task.id == selectedTaskId && task.active)
+            .firstOrNull;
+
+  Future<void> updateToolbarDetails() async {
+    if (!mounted || !nativeToolbar) return;
+    final project = outlineProject;
+    final state = (
+      enabled:
+          !busy &&
+          (inspectorOpen ||
+              selectedTask != null ||
+              (project != null && project.id != Project.inbox.id)),
+      open: inspectorOpen,
+    );
+    if (state == lastDetailsState) return;
+    lastDetailsState = state;
+    try {
+      await windowToolbar.invokeMethod<void>('setDetailsState', {
+        'enabled': state.enabled,
+        'open': state.open,
+      });
+    } on MissingPluginException {
+      // Older window runners have no Details control.
+    }
+  }
 
   List<({InboxTask task, int depth})> outline({bool includeCollapsed = false}) {
     final children = <int?, List<InboxTask>>{};
@@ -179,6 +251,9 @@ class _InboxState extends State<Inbox> {
     onResume: () {
       if (!hasUnsavedChanges) refresh();
     },
+    onExitRequested: () async => await finishInspectorEdits()
+        ? AppExitResponse.exit
+        : AppExitResponse.cancel,
   );
   bool canUndo = false;
   bool canRedo = false;
@@ -197,15 +272,21 @@ class _InboxState extends State<Inbox> {
   void dispose() {
     windowToolbar.setMethodCallHandler(null);
     clock?.cancel();
+    deferralClock?.cancel();
+    inspectorSaveTimer?.cancel();
     lifecycle.dispose();
     searchText.dispose();
     searchFocus.dispose();
     projectSettingsFocus.dispose();
+    captureFocus.dispose();
     captureDraft.text.dispose();
     super.dispose();
   }
 
-  Future<void> refresh([Future<void> Function(InboxStore)? action]) async {
+  Future<void> refresh([
+    Future<void> Function(InboxStore)? action,
+    Object? savedInspector,
+  ]) async {
     if (busy) return;
     setState(() {
       busy = true;
@@ -213,12 +294,15 @@ class _InboxState extends State<Inbox> {
     });
     try {
       final db = store ??= await widget.openStore();
-      if (!appearanceLoaded) {
+      if (!settingsLoaded) {
         final stored = ThemeMode.values.byName(await db.appearance());
+        final storedPreferences = await db.preferences();
         if (!mounted) return;
         appearance = stored;
-        appearanceLoaded = true;
+        preferences = storedPreferences;
+        settingsLoaded = true;
         widget.onAppearance?.call(stored);
+        widget.onPreferences?.call(preferences);
         await configureToolbar();
       }
       if (action != null) await action(db);
@@ -255,25 +339,39 @@ class _InboxState extends State<Inbox> {
         'History' => const <InboxTask>[],
         final value => await db.planning(
           value.toLowerCase(),
-          week: forecastWeek,
+          agenda: value == 'Forecast',
           query: query,
         ),
       };
       final redoAvailable = await db.canRedo();
       final undoAvailable = await db.canUndo();
-      if (mounted)
+      if (mounted) {
         setState(() {
           final current = draft;
-          if (current != null && !current.dirty) {
+          if (current != null &&
+              (!current.dirty || current == savedInspector)) {
             final task = updated
                 .where((t) => t.id == current.task.id)
                 .firstOrNull;
-            draft = task == null ? null : TaskDraft(task);
+            draft = task == null
+                ? null
+                : TaskDraft(
+                    task,
+                    fieldSession: current == savedInspector
+                        ? current.fieldSession
+                        : null,
+                  );
           }
           final settings = projectDraft;
-          if (settings != null && !settings.dirty) {
+          if (settings != null &&
+              (!settings.dirty || settings == savedInspector)) {
             projectDraft = outline != null && outline.id == settings.project.id
-                ? ProjectDraft(outline)
+                ? ProjectDraft(
+                    outline,
+                    fieldSession: settings == savedInspector
+                        ? settings.fieldSession
+                        : null,
+                  )
                 : null;
           }
           history = updatedHistory;
@@ -291,6 +389,8 @@ class _InboxState extends State<Inbox> {
             (id, key) => key.currentContext == null && id != selectedRow,
           );
         });
+        scheduleDeferralRefresh();
+      }
     } catch (e) {
       if (mounted)
         setState(() => error = e is StateError ? e.message : e.toString());
@@ -305,33 +405,86 @@ class _InboxState extends State<Inbox> {
     }
   }
 
-  Future<void> quickEntry() async {
-    if (busy || store == null || ModalRoute.of(context)?.isCurrent != true)
-      return;
-    final saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => QuickEntry(store: store!, projects: projects, tags: tags),
-    );
-    if (mounted && saved == true) await refresh();
-  }
-
-  void capture() {
-    final text = captureDraft.text.text.trim();
-    final project = outlineProject;
-    if (text.isEmpty || project == null) return;
-    refresh((db) async {
-      await captureDraft.save(db, projects, tags, project.id);
-      if (mounted) captureDraft.clear();
+  void scheduleDeferralRefresh() {
+    deferralClock?.cancel();
+    final now = DateTime.now();
+    DateTime? next;
+    for (final task in tasks) {
+      final until = task.deferredUntil;
+      if (task.active &&
+          until != null &&
+          until.isAfter(now) &&
+          (next == null || until.isBefore(next))) {
+        next = until;
+      }
+    }
+    if (next == null) return;
+    deferralClock = Timer(next.difference(now), () {
+      if (!mounted) return;
+      if (!busy && !hasUnsavedChanges) {
+        refresh();
+      } else {
+        setState(() {});
+        scheduleDeferralRefresh();
+      }
     });
   }
 
-  Future<bool> allowDiscard() async {
+  Future<void> quickEntry({bool forCurrentProject = false}) async {
+    if (busy || store == null || ModalRoute.of(context)?.isCurrent != true)
+      return;
+    final initialDraft = forCurrentProject ? captureDraft : null;
+    final initialProject = forCurrentProject ? outlineProject?.id : null;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => QuickEntry(
+        store: store!,
+        projects: projects,
+        tags: tags,
+        initialDraft: initialDraft,
+        defaultProject: initialProject,
+      ),
+    );
+    if (mounted && saved == true) {
+      await refresh((_) async => initialDraft?.clear());
+    }
+  }
+
+  Future<void> capture({bool continueEntry = false}) async {
+    final text = captureDraft.text.text.trim();
+    final project = outlineProject;
+    if (text.isEmpty || project == null) return;
+    var saved = false;
+    await refresh((db) async {
+      await captureDraft.save(db, projects, tags, project.id);
+      saved = true;
+      if (mounted) captureDraft.clear();
+    });
+    if (mounted && saved && continueEntry) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            outlineProject?.id == project.id &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            captureFocus.context != null) {
+          captureFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  Future<bool> finishInspectorEdits() async {
+    await inspectorWrite;
+    if (!mounted) return false;
+    if (!hasUnsavedChanges) return true;
+    await saveInspector();
+    if (!mounted) return false;
     if (!hasUnsavedChanges) return true;
     return await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('Discard unsaved changes?'),
+            content: Text(error ?? 'There are edits that could not be saved.'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -347,42 +500,57 @@ class _InboxState extends State<Inbox> {
         false;
   }
 
+  void rememberTask(InboxTask task, String row) {
+    if (busy || (selectedRow == row && selectedTaskId == task.id)) return;
+    setState(() {
+      selectedRow = row;
+      selectedTaskId = task.id;
+    });
+  }
+
+  Future<void> activateTask(InboxTask task, String row) async {
+    rememberTask(task, row);
+    if (!nativeToolbar || inspectorOpen) await selectTask(task);
+  }
+
   Widget inspectable(InboxTask task, String row, Widget child) {
     if (!task.active) return child;
     final key = rowKeys.putIfAbsent(row, () => GlobalKey());
-    void remember() {
-      selectedRow = row;
-      selectedTaskId = task.id;
-    }
 
     return Focus(
       skipTraversal: true,
       onFocusChange: (focused) {
-        if (focused) remember();
+        if (focused) rememberTask(task, row);
       },
-      child: Listener(key: key, onPointerDown: (_) => remember(), child: child),
+      child: Listener(
+        key: key,
+        onPointerDown: (_) => rememberTask(task, row),
+        child: Opacity(
+          opacity: task.deferredUntil?.isAfter(DateTime.now()) == true
+              ? 0.62
+              : 1,
+          child: child,
+        ),
+      ),
     );
   }
 
-  void toggleDetails() {
+  Future<void> toggleDetails() async {
     if (busy || ModalRoute.of(context)?.isCurrent != true) return;
-    if (draft != null || projectDraft != null) {
-      closeInspector();
-      return;
-    }
-    final task = tasks
-        .where((t) => t.id == selectedTaskId && t.active)
-        .firstOrNull;
-    if (task != null && rowKeys[selectedRow]?.currentContext != null) {
-      selectTask(task);
-    } else if (outlineProject case final project?
-        when project.id != Project.inbox.id) {
-      openProjectInspector();
+    if (inspectorOpen) {
+      await closeInspector();
+    } else if (selectedTask case final task?) {
+      await selectTask(task);
+    } else {
+      await openProjectInspector();
     }
   }
 
   Future<void> selectTask(InboxTask task) async {
-    if (busy || draft?.task.id == task.id || !await allowDiscard() || !mounted)
+    if (busy ||
+        draft?.task.id == task.id ||
+        !await finishInspectorEdits() ||
+        !mounted)
       return;
     ScaffoldMessenger.of(context).removeCurrentSnackBar();
     setState(() {
@@ -393,7 +561,7 @@ class _InboxState extends State<Inbox> {
   }
 
   Future<void> closeInspector() async {
-    if (busy || !await allowDiscard() || !mounted) return;
+    if (busy || !await finishInspectorEdits() || !mounted) return;
     final wasProject = projectDraft != null;
     setState(() {
       draft = null;
@@ -403,7 +571,7 @@ class _InboxState extends State<Inbox> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final row = rowKeys[selectedRow]?.currentContext;
-      if (wasProject) {
+      if (wasProject && !nativeToolbar) {
         projectSettingsFocus.requestFocus();
       } else if (row != null) {
         Focus.of(row).requestFocus();
@@ -411,27 +579,98 @@ class _InboxState extends State<Inbox> {
     });
   }
 
-  Future<void> saveTask() async {
-    final editing = draft;
-    if (busy ||
-        editing == null ||
-        !editing.dirty ||
-        editing.name.trim().isEmpty)
-      return;
-    await refresh((db) async {
-      await db.edit(
-        editing.task,
-        editing.name.trim(),
-        editing.due,
-        editing.deferred,
-        tags: editing.tagsChanged ? editing.tags : null,
-        repeat: editing.repeat.patch,
-        completion: editing.completion != editing.task.completion
-            ? editing.completion
-            : null,
+  void inspectorChanged() {
+    setState(() => error = null);
+    scheduleInspectorSave();
+  }
+
+  void scheduleInspectorSave() {
+    inspectorSaveTimer?.cancel();
+    if (hasUnsavedChanges) {
+      inspectorSaveTimer = Timer(
+        const Duration(milliseconds: 700),
+        saveInspector,
       );
-      draft = TaskDraft(editing.task);
-    });
+    }
+  }
+
+  Future<void> saveInspector() async {
+    inspectorSaveTimer?.cancel();
+    if (!mounted || !hasUnsavedChanges) return;
+    if (busy) {
+      scheduleInspectorSave();
+      return;
+    }
+    final task = draft;
+    final project = projectDraft;
+    final name = (task?.name ?? project!.name).trim();
+    final invalid = name.isEmpty
+        ? (task != null ? 'Enter a task name.' : 'Enter a project name.')
+        : task?.repeat.fieldError ?? project?.repeat.fieldError;
+    if (invalid != null) {
+      setState(() => error = invalid);
+      return;
+    }
+    final pending = refresh((db) async {
+      if (task != null) {
+        await db.edit(
+          task.task,
+          name,
+          task.due,
+          task.deferred,
+          tags: task.tagsChanged ? task.tags : null,
+          addTags: task.titleTags,
+          newTags: task.newTags,
+          notes: task.notesChanged ? task.notes : null,
+          repeat: task.repeat.patch,
+          completion: task.completion != task.task.completion
+              ? task.completion
+              : null,
+        );
+      } else {
+        await db.editProject(
+          project!.project,
+          name,
+          project.due,
+          project.deferred,
+          project.settings,
+          repeat: project.repeat.patch,
+          notes: project.notesChanged ? project.notes : null,
+        );
+      }
+    }, task ?? project);
+    inspectorWrite = pending;
+    try {
+      await pending;
+    } finally {
+      inspectorWrite = null;
+    }
+  }
+
+  Future<InboxTask?> inspectorTaskAfterSaving() async {
+    final id = draft?.task.id;
+    if (id == null || busy || !await finishInspectorEdits() || !mounted) {
+      return null;
+    }
+    final current = draft;
+    if (current == null || current.task.id != id) return null;
+    if (current.dirty) {
+      setState(() => draft = TaskDraft(current.task));
+    }
+    return current.task;
+  }
+
+  Future<void> addInspectorTag() async {
+    final task = await inspectorTaskAfterSaving();
+    if (task == null || !mounted) return;
+    final name = await askName('Add tag', 'Tag name', action: 'Add');
+    if (name == null || !mounted || draft?.task.id != task.id) return;
+    await refresh((db) => db.addTaskTag(task.id, name), draft);
+  }
+
+  Future<void> moveInspectorTask() async {
+    final task = await inspectorTaskAfterSaving();
+    if (task != null && mounted) await moveProject(task, announce: true);
   }
 
   Future<void> openProjectInspector() async {
@@ -440,7 +679,7 @@ class _InboxState extends State<Inbox> {
         project == null ||
         project.id == Project.inbox.id ||
         projectDraft != null ||
-        !await allowDiscard() ||
+        !await finishInspectorEdits() ||
         !mounted)
       return;
     setState(() {
@@ -450,6 +689,18 @@ class _InboxState extends State<Inbox> {
       projectDraft = ProjectDraft(project);
       error = null;
     });
+  }
+
+  Future<void> selectCurrentProjectForDetails() async {
+    if (!nativeToolbar || busy || selectedTaskId == null) return;
+    if (inspectorOpen) {
+      await openProjectInspector();
+    } else {
+      setState(() {
+        selectedRow = null;
+        selectedTaskId = null;
+      });
+    }
   }
 
   Future<void> deleteSidebarEntry(SidebarEntry entry) async {
@@ -482,7 +733,7 @@ class _InboxState extends State<Inbox> {
   }
 
   Future<void> deleteTask(String id, String name) async {
-    if (busy || !await allowDiscard() || !mounted) return;
+    if (busy || !await finishInspectorEdits() || !mounted) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -509,14 +760,19 @@ class _InboxState extends State<Inbox> {
       });
   }
 
-  Widget taskTitle(InboxTask task) => task.active
+  Widget taskTitle(InboxTask task, String row) => task.active
       ? InlineTaskName(
           key: ValueKey(task.id),
           name: task.name,
+          tags: tags,
           enabled: !busy && !hasUnsavedChanges,
-          save: (value) async {
+          onSelect: nativeToolbar ? () => activateTask(task, row) : null,
+          save: (value, tags, newTags) async {
             if (busy || hasUnsavedChanges) return false;
-            await refresh((db) => db.renameTask(task.id, value));
+            await refresh(
+              (db) =>
+                  db.renameTask(task.id, value, tags: tags, newTags: newTags),
+            );
             return error == null;
           },
         )
@@ -577,26 +833,10 @@ class _InboxState extends State<Inbox> {
       });
   }
 
-  Future<void> saveProjectSettings() async {
-    final editing = projectDraft;
-    if (busy || editing == null || !editing.dirty) return;
-    await refresh((db) async {
-      await db.editProject(
-        editing.project,
-        editing.name,
-        editing.due,
-        editing.deferred,
-        editing.settings,
-        editing.repeat.patch,
-      );
-      projectDraft = ProjectDraft(editing.project);
-    });
-  }
-
   Future<void> undo({bool redo = false}) async {
     if (busy ||
         !(redo ? canRedo : canUndo) ||
-        !await allowDiscard() ||
+        !await finishInspectorEdits() ||
         !mounted)
       return;
     await refresh((db) async {
@@ -655,7 +895,7 @@ class _InboxState extends State<Inbox> {
   }
 
   Future<void> newProject(int? parent) async {
-    if (!await allowDiscard() || !mounted) return;
+    if (!await finishInspectorEdits() || !mounted) return;
     final title = await askName('New project', 'Project name');
     if (title == null || !mounted) return;
     await refresh((db) async {
@@ -707,7 +947,14 @@ class _InboxState extends State<Inbox> {
     });
   }
 
-  Future<void> moveProject(InboxTask task) async {
+  String projectPath(int id, String name) =>
+      sidebarEntries
+          .where((entry) => entry.project?.id == id)
+          .firstOrNull
+          ?.path ??
+      name;
+
+  Future<void> moveProject(InboxTask task, {bool announce = false}) async {
     final destination = await showDialog<Project>(
       context: context,
       builder: (dialog) => SimpleDialog(
@@ -716,19 +963,29 @@ class _InboxState extends State<Inbox> {
           for (final p in projects.where((p) => p.id != task.project))
             SimpleDialogOption(
               onPressed: () => Navigator.pop(dialog, p),
-              child: Text(
-                sidebarEntries
-                        .where((entry) => entry.project?.id == p.id)
-                        .firstOrNull
-                        ?.path ??
-                    p.name,
-              ),
+              child: Text(projectPath(p.id, p.name)),
             ),
         ],
       ),
     );
     if (destination == null || !mounted) return;
-    await refresh((db) => db.move(task, destination.id));
+    await moveTaskToProject(task, destination, announce: announce);
+  }
+
+  Future<void> moveTaskToProject(
+    InboxTask task,
+    Project destination, {
+    bool announce = false,
+  }) async {
+    if (busy || hasUnsavedChanges || task.project == destination.id) return;
+    await refresh((db) async {
+      await db.move(task, destination.id);
+      if (mounted && announce) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Moved to ${destination.name}')));
+      }
+    });
   }
 
   Future<void> addSubtask(InboxTask parent) async {
@@ -834,7 +1091,7 @@ class _InboxState extends State<Inbox> {
         (value == view &&
             value != 'Search' &&
             (project == null || project.id == selectedProject?.id)) ||
-        !await allowDiscard() ||
+        !await finishInspectorEdits() ||
         !mounted) {
       return;
     }
@@ -846,7 +1103,6 @@ class _InboxState extends State<Inbox> {
       view = value;
       if (project != null) selectedProject = project;
       captureDraft.clear();
-      forecastWeek = 0;
       draft = null;
       projectDraft = null;
       clock?.cancel();
@@ -871,6 +1127,22 @@ class _InboxState extends State<Inbox> {
     }
   }
 
+  Future<void> openSettings() async {
+    final db = store;
+    if (busy || db == null || ModalRoute.of(context)?.isCurrent != true) return;
+    final value = await showDialog<AppPreferences>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SettingsDialog(initial: preferences, store: db),
+    );
+    if (!mounted || value == null) return;
+    setState(() {
+      preferences = value;
+      calendarRevision++;
+    });
+    widget.onPreferences?.call(value);
+  }
+
   Widget perspectiveRail(BuildContext context, {required bool drawer}) =>
       PerspectiveRail(
         view: view,
@@ -878,6 +1150,10 @@ class _InboxState extends State<Inbox> {
         nativeToolbar: nativeToolbar,
         appearance: appearance,
         onAppearance: setAppearance,
+        onSettings: () {
+          if (drawer) Navigator.pop(context);
+          openSettings();
+        },
         onQuickEntry: () {
           if (drawer) Navigator.pop(context);
           quickEntry();
@@ -908,7 +1184,11 @@ class _InboxState extends State<Inbox> {
     return sidebar(context, drawer);
   }
 
-  Widget sidebar(BuildContext context, bool drawer) => WorkspaceSidebar(
+  Widget sidebar(
+    BuildContext context,
+    bool drawer, {
+    bool inboxDestinations = false,
+  }) => WorkspaceSidebar(
     entries: sidebarEntries,
     showTags: view == 'Tags',
     tags: tagList,
@@ -923,7 +1203,7 @@ class _InboxState extends State<Inbox> {
       if (!collapsedTags.remove(id)) collapsedTags.add(id);
     }),
     onTag: (id, {untagged = false}) async {
-      if (busy || !await allowDiscard() || !mounted) return;
+      if (busy || !await finishInspectorEdits() || !mounted) return;
       if (drawer && context.mounted) Navigator.pop(context);
       setState(() {
         selectedRow = null;
@@ -933,13 +1213,17 @@ class _InboxState extends State<Inbox> {
         draft = null;
       });
     },
-    selectedProject: selectedProject?.id ?? -1,
+    selectedProject: inboxDestinations ? -1 : selectedProject?.id ?? -1,
     collapsed: collapsedFolders,
     enabled: !busy && store != null,
     canOrganize: !busy && store != null && !hasUnsavedChanges,
     onSelect: (project) {
       if (drawer) Navigator.pop(context);
-      selectView('Projects', project: project);
+      if (view == 'Projects' && selectedProject?.id == project.id) {
+        selectCurrentProjectForDetails();
+      } else {
+        selectView('Projects', project: project);
+      }
     },
     onNewFolder: newFolder,
     onNewProject: (parent) {
@@ -952,9 +1236,86 @@ class _InboxState extends State<Inbox> {
       if (!collapsedFolders.remove(folder)) collapsedFolders.add(folder);
     }),
     onMove: moveSidebar,
+    onDropTask: inboxDestinations ? moveTaskToProject : null,
   );
 
-  Widget taskRow(int index, InboxTask task, int depth) {
+  String taskDates(
+    InboxTask task, {
+    bool includeDue = true,
+    bool includeDeferred = true,
+  }) => [
+    if (includeDue && task.due != null)
+      'Due ${formatPlannerDate(context, task.due!)}',
+    if (includeDeferred && task.deferred != null)
+      'Deferred ${formatPlannerDate(context, task.deferred!)}',
+  ].join(' · ');
+
+  Widget? taskMetadata(
+    Set<int> tagIds, {
+    String? detail,
+    String dates = '',
+    String? notes,
+  }) {
+    final labels = [
+      for (final tag in tags.entries)
+        if (tagIds.contains(tag.key)) tag.value,
+    ];
+    if (detail == null && dates.isEmpty && notes == null && labels.isEmpty) {
+      return null;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: [
+        if (labels.isNotEmpty)
+          Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: [
+              for (final label in labels)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        if (detail != null) Text(detail),
+        if (dates.isNotEmpty)
+          Text(
+            dates,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              fontWeight: FontWeight.w400,
+              color: Color.lerp(colors.onSurfaceVariant, colors.surface, 0.14),
+            ),
+          ),
+        if (notes != null) NotePreview(notes),
+      ],
+    );
+  }
+
+  Widget taskRow(
+    int index,
+    InboxTask task,
+    int depth, {
+    required bool canDragToProject,
+  }) {
     final group = siblings(task);
     final position = group.indexOf(task);
     final hasChildren = tasks.any((other) => other.parent == task.key);
@@ -962,15 +1323,14 @@ class _InboxState extends State<Inbox> {
     final availability = switch (task.reason) {
       'sequence' => 'Blocked by ${task.blocker}',
       'deferred' =>
-        task.blocker == null ? 'Deferred' : 'Deferred by ${task.blocker}',
+        task.blocker != null
+            ? 'Deferred by ${task.blocker}'
+            : task.deferred == null
+            ? 'Deferred by project'
+            : null,
       'inactive' => task.active ? 'Inactive parent' : 'Finished group',
       _ => task.hasActiveChildren ? 'Finish subtasks first' : null,
     };
-    final details = [
-      if (availability != null) availability,
-      if (task.due != null) 'Due ${task.due}',
-      if (task.deferred != null) 'Deferred ${task.deferred}',
-    ];
     final menu = PopupMenuButton<String>(
       enabled: canChange,
       tooltip: 'Actions for ${task.name}',
@@ -998,7 +1358,8 @@ class _InboxState extends State<Inbox> {
         }
       },
       itemBuilder: (_) => [
-        const PopupMenuItem(value: 'details', child: Text('Task details')),
+        if (!nativeToolbar)
+          const PopupMenuItem(value: 'details', child: Text('Task details')),
         const PopupMenuItem(value: 'delete', child: Text('Delete task…')),
         PopupMenuItem(
           value: 'drop',
@@ -1034,16 +1395,24 @@ class _InboxState extends State<Inbox> {
         ),
       ],
     );
-    return RowMenu(
-      key: ValueKey(task.id),
+    final tile = RowMenu(
       menu: menu,
       child: inspectable(
         task,
         task.id,
         ListTile(
-          onTap: !busy && task.active ? () => selectTask(task) : null,
-          selected: draft?.task.id == task.id,
-          subtitle: details.isEmpty ? null : Text(details.join(' · ')),
+          onTap: !busy && task.active
+              ? () => activateTask(task, task.id)
+              : null,
+          selected: nativeToolbar
+              ? selectedRow == task.id
+              : draft?.task.id == task.id,
+          subtitle: taskMetadata(
+            task.tags,
+            detail: availability,
+            dates: taskDates(task),
+            notes: task.notes,
+          ),
           contentPadding: EdgeInsets.only(
             left: 8 + depth.clamp(0, 5) * 14,
             right: 8,
@@ -1082,7 +1451,7 @@ class _InboxState extends State<Inbox> {
               ),
             ],
           ),
-          title: taskTitle(task),
+          title: taskTitle(task, task.id),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1107,6 +1476,34 @@ class _InboxState extends State<Inbox> {
           ),
         ),
       ),
+    );
+    if (!canDragToProject) {
+      return KeyedSubtree(key: ValueKey(task.id), child: tile);
+    }
+    return Draggable<InboxTask>(
+      key: ValueKey(task.id),
+      data: task,
+      maxSimultaneousDrags: canChange ? 1 : 0,
+      affinity: Axis.horizontal,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Material(
+        color: colors.surfaceContainerHigh,
+        elevation: 4,
+        borderRadius: BorderRadius.circular(8),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 280),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Text(
+              task.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: colors.onSurface),
+            ),
+          ),
+        ),
+      ),
+      child: tile,
     );
   }
 
@@ -1165,66 +1562,27 @@ class _InboxState extends State<Inbox> {
       await refresh((db) => db.saveTag(id, value, parent: parent));
   }
 
-  Widget forecastList() {
-    final groups = <String, List<InboxTask>>{};
-    for (final task in tasks) {
-      (groups[task.forecastGroup!] ??= []).add(task);
-    }
-    return Column(
-      children: [
-        Row(
-          children: [
-            IconButton(
-              tooltip: 'Previous week',
-              icon: const Icon(Icons.chevron_left),
-              onPressed: busy || forecastWeek == 0
-                  ? null
-                  : () => refresh((_) async {
-                      forecastWeek--;
-                    }),
-            ),
-            Text(forecastWeek == 0 ? 'Next seven days' : 'Week +$forecastWeek'),
-            IconButton(
-              tooltip: 'Next week',
-              icon: const Icon(Icons.chevron_right),
-              onPressed: busy
-                  ? null
-                  : () => refresh((_) async {
-                      forecastWeek++;
-                    }),
-            ),
-          ],
-        ),
-        Expanded(
-          child: ListView(
-            children: [
-              if (groups.isEmpty) const Text('No scheduled tasks this week'),
-              for (final group in groups.entries) ...[
-                Text(group.key, style: Theme.of(context).textTheme.titleMedium),
-                for (final task in group.value)
-                  planningRow(
-                    task,
-                    [
-                      if (task.forecastLabel!.contains('Due'))
-                        'Due ${task.due}',
-                      if (task.forecastLabel!.contains('Deferred'))
-                        'Deferred ${task.deferred}',
-                      if (task.reason == 'sequence')
-                        'Blocked by ${task.blocker ?? "sequence"}',
-                      if (task.reason == 'inactive')
-                        'Inactive parent or project',
-                      if (task.reason == 'deferred' && task.deferred == null)
-                        'Deferred by parent or project',
-                      if (task.hasActiveChildren) 'Finish subtasks first',
-                    ].join(' · '),
-                  ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
+  Widget forecastList() => ForecastAgenda(
+    tasks: tasks,
+    calendarRevision: calendarRevision,
+    taskRow: (task) => planningRow(
+      task,
+      group: '${task.forecastGroup}/${task.forecastLabel}',
+      dates: taskDates(
+        task,
+        includeDue: task.forecastLabel!.contains('Due'),
+        includeDeferred: task.forecastLabel!.contains('Deferred'),
+      ),
+      detail: [
+        if (task.reason == 'sequence')
+          'Blocked by ${task.blocker ?? "sequence"}',
+        if (task.reason == 'inactive') 'Inactive parent or project',
+        if (task.reason == 'deferred' && task.deferred == null)
+          'Deferred by parent or project',
+        if (task.hasActiveChildren) 'Finish subtasks first',
+      ].join(' · '),
+    ),
+  );
 
   Widget historyList() {
     final matching = history
@@ -1267,8 +1625,12 @@ class _InboxState extends State<Inbox> {
                             ? null
                             : () => deleteTask(row.id, row.name),
                       ),
-                      subtitle: Text(
-                        '${row.project} · ${row.status}\nLast modified ${row.modifiedLocal}',
+                      subtitle: taskMetadata(
+                        row.tags,
+                        detail: '${row.project} · ${row.status}',
+                        dates:
+                            'Last modified ${formatPlannerDate(context, row.modifiedLocal)}',
+                        notes: row.notes,
                       ),
                     );
                   },
@@ -1279,10 +1641,11 @@ class _InboxState extends State<Inbox> {
   }
 
   Future<void> selectReview(ProjectReview review) async {
-    if (busy ||
-        review.projectId == reviewProjectId ||
-        !await allowDiscard() ||
-        !mounted) {
+    if (review.projectId == reviewProjectId) {
+      await selectCurrentProjectForDetails();
+      return;
+    }
+    if (busy || !await finishInspectorEdits() || !mounted) {
       return;
     }
     await refresh((_) async {
@@ -1314,7 +1677,7 @@ class _InboxState extends State<Inbox> {
   }
 
   Future<void> markReviewed(ProjectReview review, ProjectReview? next) async {
-    if (busy || !await allowDiscard() || !mounted) return;
+    if (busy || !await finishInspectorEdits() || !mounted) return;
     await refresh((db) async {
       await db.review(review.projectId, review.days, mark: true);
       reviewProjectId = next?.projectId;
@@ -1348,7 +1711,7 @@ class _InboxState extends State<Inbox> {
             Text(
               review.due
                   ? 'Project ${index + 1} of ${due.length}'
-                  : 'Next review ${review.next}',
+                  : 'Next review ${formatPlannerDate(context, review.next)}',
             ),
             TextButton(
               onPressed: busy ? null : () => changeReviewInterval(review),
@@ -1359,7 +1722,7 @@ class _InboxState extends State<Inbox> {
             Text(
               review.last == null
                   ? 'Never reviewed'
-                  : 'Last reviewed ${review.last}',
+                  : 'Last reviewed ${formatPlannerDate(context, review.last!)}',
             ),
           ],
         ),
@@ -1441,7 +1804,11 @@ class _InboxState extends State<Inbox> {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               for (final task in byTag[id]!)
-                planningRow(task, projectNames[task.project], 'tag-$id'),
+                planningRow(
+                  task,
+                  detail: projectNames[task.project],
+                  group: 'tag-$id',
+                ),
             ],
           if (!sections.any(byTag.containsKey)) const Text('No matching tasks'),
         ],
@@ -1493,15 +1860,19 @@ class _InboxState extends State<Inbox> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           for (final task in group)
-            planningRow(task, switch (task.reason) {
-              'sequence' => 'Blocked by ${task.blocker ?? 'sequence'}',
-              'deferred' =>
-                task.deferred == null
-                    ? 'Deferred by parent or project'
-                    : 'Deferred ${task.deferred}',
-              'inactive' => 'Inactive parent or project',
-              _ => null,
-            }),
+            planningRow(
+              task,
+              detail: switch (task.reason) {
+                'sequence' => 'Blocked by ${task.blocker ?? 'sequence'}',
+                'deferred' when task.deferred == null =>
+                  'Deferred by parent or project',
+                'inactive' => 'Inactive parent or project',
+                _ => null,
+              },
+              dates: task.reason == 'deferred'
+                  ? taskDates(task, includeDue: false)
+                  : '',
+            ),
         ],
       if (visible.isEmpty) const Text('No matching tasks'),
     ];
@@ -1516,7 +1887,13 @@ class _InboxState extends State<Inbox> {
         : () => refresh((db) => db.setFlag(task, !task.flagged)),
   );
 
-  Widget planningRow(InboxTask task, [String? detail, String? group]) {
+  Widget planningRow(
+    InboxTask task, {
+    String? detail,
+    String? group,
+    String dates = '',
+  }) {
+    final row = '$view/${group ?? detail}/${task.id}';
     final menu = PopupMenuButton<String>(
       tooltip: 'Actions for ${task.name}',
       enabled: !busy,
@@ -1527,24 +1904,31 @@ class _InboxState extends State<Inbox> {
           deleteTask(task.id, task.name);
         }
       },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'details', child: Text('Task details')),
-        PopupMenuItem(value: 'delete', child: Text('Delete task…')),
+      itemBuilder: (_) => [
+        if (!nativeToolbar)
+          const PopupMenuItem(value: 'details', child: Text('Task details')),
+        const PopupMenuItem(value: 'delete', child: Text('Delete task…')),
       ],
     );
     return RowMenu(
       menu: menu,
       child: inspectable(
         task,
-        '$view/${group ?? detail}/${task.id}',
+        row,
         ListTile(
-          title: taskTitle(task),
+          title: taskTitle(task, row),
+          selected: nativeToolbar && selectedRow == row,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [flagButton(task), menu],
           ),
-          subtitle: detail == null ? null : Text(detail),
-          onTap: () => selectTask(task),
+          subtitle: taskMetadata(
+            task.tags,
+            detail: detail?.isEmpty == true ? null : detail,
+            dates: dates,
+            notes: task.notes,
+          ),
+          onTap: busy ? null : () => activateTask(task, row),
           leading: IconButton(
             icon: const Icon(Icons.radio_button_unchecked),
             tooltip: 'Complete task',
@@ -1577,42 +1961,54 @@ class _InboxState extends State<Inbox> {
   Widget build(BuildContext context) => LayoutBuilder(builder: _buildWorkspace);
 
   Widget _buildWorkspace(BuildContext context, BoxConstraints constraints) {
+    if (nativeToolbar) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => updateToolbarDetails(),
+      );
+    }
     final width =
         math.min(MediaQuery.sizeOf(context).width, constraints.maxWidth) -
         MediaQuery.paddingOf(context).horizontal;
     final compact = width < 620;
     final editing = draft;
     final editingProject = projectDraft;
+    final dateDefaults = (preferences.dueMinutes, preferences.deferredMinutes);
     final inspectorOnly =
         (editing != null || editingProject != null) && width < 1000;
     final Widget? inspector = editingProject != null
         ? ProjectInspector(
-            key: ObjectKey(editingProject),
-            onDraftChanged: () => setState(() => error = null),
+            key: ObjectKey(editingProject.fieldSession),
+            onDraftChanged: inspectorChanged,
             onComplete: completeProject,
             draft: editingProject,
             store: store!,
+            dateDefaults: dateDefaults,
             busy: busy,
             error: error,
-            onChanged: (value) => setState(() {
+            onChanged: (value) {
               editingProject.settings = value;
-              error = null;
-            }),
-            onSave: saveProjectSettings,
+              inspectorChanged();
+            },
             onClose: closeInspector,
             undoButton: inspectorOnly ? undoButton() : null,
           )
         : editing == null
         ? null
         : TaskInspector(
-            key: ObjectKey(editing),
+            key: ObjectKey(editing.fieldSession),
             draft: editing,
+            projectPath: projectPath(
+              editing.task.project,
+              editing.task.projectName,
+            ),
             tags: tags,
             store: store!,
+            dateDefaults: dateDefaults,
             busy: busy,
             error: error,
-            onChanged: () => setState(() => error = null),
-            onSave: saveTask,
+            onChanged: inspectorChanged,
+            onAddTag: addInspectorTag,
+            onMoveProject: projects.length > 1 ? moveInspectorTask : null,
             onClose: closeInspector,
             undoButton: inspectorOnly ? undoButton() : null,
           );
@@ -1630,6 +2026,20 @@ class _InboxState extends State<Inbox> {
         .firstOrNull;
     final showOutline = view == null || view == 'Projects' || view == 'Review';
     final isInbox = view == null;
+    final showInboxProjects =
+        isInbox &&
+        !inspectorOnly &&
+        width >=
+            PerspectiveRail.width +
+                _minTaskPaneWidth +
+                _minSidebarWidth +
+                SidebarDivider.width +
+                (inspector == null ? 0 : _inspectorWidth + 1);
+    final canDragToProject =
+        showInboxProjects &&
+        sidebarEntries.any((entry) => entry.project != null);
+    final showCapture =
+        !inspectorOnly && (isInbox || view == 'Projects') && project != null;
     return Scaffold(
       drawer: compact
           ? Drawer(
@@ -1650,6 +2060,40 @@ class _InboxState extends State<Inbox> {
       body: FocusScope(
         autofocus: true,
         onKeyEvent: (_, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+              !HardwareKeyboard.instance.isMetaPressed &&
+              !HardwareKeyboard.instance.isShiftPressed &&
+              !HardwareKeyboard.instance.isAltPressed &&
+              !HardwareKeyboard.instance.isControlPressed &&
+              showCapture &&
+              !busy &&
+              store != null) {
+            final focused = FocusManager.instance.primaryFocus?.context;
+            if (captureFocus.hasFocus ||
+                (focused != null &&
+                    (focused.widget is EditableText ||
+                        focused.findAncestorWidgetOfExactType<EditableText>() !=
+                            null ||
+                        Actions.maybeFind<ActivateIntent>(
+                              focused,
+                            )?.isEnabled(const ActivateIntent()) ==
+                            true))) {
+              return KeyEventResult.ignored;
+            }
+            captureFocus.requestFocus();
+            return KeyEventResult.handled;
+          }
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.comma &&
+              HardwareKeyboard.instance.isMetaPressed &&
+              !HardwareKeyboard.instance.isShiftPressed &&
+              !HardwareKeyboard.instance.isAltPressed &&
+              !HardwareKeyboard.instance.isControlPressed) {
+            openSettings();
+            return KeyEventResult.handled;
+          }
           if (event is KeyDownEvent &&
               event.logicalKey == LogicalKeyboardKey.keyI &&
               HardwareKeyboard.instance.isMetaPressed &&
@@ -1701,13 +2145,15 @@ class _InboxState extends State<Inbox> {
               : Row(
                   children: [
                     if (!compact) perspectiveRail(context, drawer: false),
-                    if (!compact && hasListPane) ...[
+                    if (!compact && (hasListPane || showInboxProjects)) ...[
                       SizedBox(
                         width: sidebarWidth.clamp(
                           _minSidebarWidth,
                           maxSidebarWidth,
                         ),
-                        child: listPane(context, drawer: false),
+                        child: showInboxProjects
+                            ? sidebar(context, false, inboxDestinations: true)
+                            : listPane(context, drawer: false),
                       ),
                       SidebarDivider(
                         onResize: (delta) => setState(() {
@@ -1789,7 +2235,9 @@ class _InboxState extends State<Inbox> {
                                         ),
                                       ),
                                     ),
-                                    if (!isInbox && project != null)
+                                    if (!nativeToolbar &&
+                                        !isInbox &&
+                                        project != null)
                                       IconButton(
                                         tooltip: 'Project settings',
                                         focusNode: projectSettingsFocus,
@@ -1805,8 +2253,13 @@ class _InboxState extends State<Inbox> {
                                 const SizedBox(height: 26),
                                 if (view == 'Review' && review != null)
                                   reviewHeader(review),
-                                if ((view == null || view == 'Projects') &&
-                                    project != null)
+                                if (project?.notes case final notes?
+                                    when view == 'Projects' ||
+                                        view == 'Review') ...[
+                                  NotePreview(notes),
+                                  const SizedBox(height: 12),
+                                ],
+                                if (showCapture)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
@@ -1824,6 +2277,7 @@ class _InboxState extends State<Inbox> {
                                         Expanded(
                                           child: CaptureField(
                                             draft: captureDraft,
+                                            focusNode: captureFocus,
                                             projects: projects,
                                             tags: tags,
                                             enabled: !busy && store != null,
@@ -1837,7 +2291,21 @@ class _InboxState extends State<Inbox> {
                                                   ),
                                             ),
                                             onChanged: () => setState(() {}),
-                                            onSubmit: capture,
+                                            onSubmit: () => capture(
+                                              continueEntry:
+                                                  preferences.enterCreatesNext,
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Schedule new task',
+                                          onPressed: busy || store == null
+                                              ? null
+                                              : () => quickEntry(
+                                                  forCurrentProject: true,
+                                                ),
+                                          icon: const Icon(
+                                            Icons.calendar_today_outlined,
                                           ),
                                         ),
                                         FilledButton(
@@ -1924,6 +2392,7 @@ class _InboxState extends State<Inbox> {
                                         i,
                                         rows[i].task,
                                         rows[i].depth,
+                                        canDragToProject: canDragToProject,
                                       ),
                                     ),
                                   ),

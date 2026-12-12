@@ -9,10 +9,14 @@ class QuickEntry extends StatefulWidget {
     required this.store,
     required this.projects,
     required this.tags,
+    this.initialDraft,
+    this.defaultProject,
   });
   final InboxStore store;
   final List<Project> projects;
   final Map<int, String> tags;
+  final CaptureDraft? initialDraft;
+  final int? defaultProject;
   @override
   State<QuickEntry> createState() => _QuickEntryState();
 }
@@ -20,6 +24,18 @@ class QuickEntry extends StatefulWidget {
 class _QuickEntryState extends State<QuickEntry> {
   final capture = CaptureDraft();
   String due = '', deferred = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialDraft case final draft?) {
+      capture.text.text = draft.text.text;
+      capture.tags.addAll(draft.tags);
+      capture.newTags.addAll(draft.newTags);
+      capture.project = draft.project;
+    }
+  }
+
   @override
   void dispose() {
     capture.text.dispose();
@@ -37,7 +53,7 @@ class _QuickEntryState extends State<QuickEntry> {
         widget.store,
         widget.projects,
         widget.tags,
-        Project.inbox.id,
+        widget.defaultProject ?? Project.inbox.id,
         due: due,
         deferred: deferred,
       );
@@ -55,7 +71,9 @@ class _QuickEntryState extends State<QuickEntry> {
   Widget build(BuildContext context) => PopScope(
     canPop: !saving,
     child: AlertDialog(
-      title: const Text('Quick Entry'),
+      title: Text(
+        widget.initialDraft == null ? 'Quick Entry' : 'Schedule new task',
+      ),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -79,7 +97,10 @@ class _QuickEntryState extends State<QuickEntry> {
                 onSubmit: save,
               ),
               DropdownButton<int>(
-                value: capture.project ?? Project.inbox.id,
+                value:
+                    capture.project ??
+                    widget.defaultProject ??
+                    Project.inbox.id,
                 isExpanded: true,
                 items: [
                   for (final p in widget.projects)
@@ -90,13 +111,15 @@ class _QuickEntryState extends State<QuickEntry> {
                     : (p) => setState(() => capture.project = p!),
               ),
               PlannerDateField(
-                label: 'Due',
+                kind: PlannerDateKind.due,
+                store: widget.store,
                 value: due,
                 enabled: !saving,
                 onChanged: (s) => setState(() => due = s),
               ),
               PlannerDateField(
-                label: 'Deferred',
+                kind: PlannerDateKind.deferred,
+                store: widget.store,
                 value: deferred,
                 enabled: !saving,
                 onChanged: (s) => setState(() => deferred = s),

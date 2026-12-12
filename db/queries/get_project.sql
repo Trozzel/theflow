@@ -6,7 +6,7 @@ SELECT p.uniqueId, p.name, p.status,
        p.completionApproach, p.completeWithLast,
        p.repeatScheduleId,
        s.rruleSet, s.scheduleMode,
-       s.basedOnDate, s.remainingCompletions
+       s.basedOnDate, s.remainingCompletions, p.notes
 FROM projects AS p
 LEFT JOIN contexts AS c ON c.uniqueId = p.contextId
 LEFT JOIN sidebar_items AS si ON si.projectId = p.uniqueId

@@ -1,7 +1,7 @@
 -- Active folders and projects in depth-first sidebar order.
 WITH RECURSIVE entries AS (
     SELECT s.uniqueId, s.parentFolderId, s.folderId, s.projectId, s.sortOrder,
-           coalesce(f.name, p.name) AS name, p.completionApproach, p.completeWithLast, p.due, p.[deferred],p.repeatScheduleId,
+           coalesce(f.name, p.name) AS name, p.completionApproach, p.completeWithLast, p.due, p.[deferred],p.repeatScheduleId, p.notes,
            printf('%020d.%020d', s.sortOrder, s.uniqueId) AS orderKey
     FROM sidebar_items s
     LEFT JOIN folders f ON f.uniqueId = s.folderId
@@ -15,5 +15,5 @@ WITH RECURSIVE entries AS (
     FROM tree t JOIN entries e ON e.parentFolderId = t.folderId
 )
 SELECT uniqueId, parentFolderId, folderId, projectId, sortOrder, name, path,
-       completionApproach, completeWithLast, due, [deferred], repeatScheduleId
+       completionApproach, completeWithLast, due, [deferred], repeatScheduleId, notes
 FROM tree ORDER BY treeOrder;

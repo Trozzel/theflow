@@ -13,6 +13,17 @@ use crate::db::FromRow;
 pub struct AppConfig {
     pub default_complete_with_last: bool,
     pub time_zone: chrono_tz::Tz,
+    pub preferences: AppPreferences,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct AppPreferences {
+    pub locale: Option<String>,
+    pub due_minutes: u32,
+    pub deferred_minutes: u32,
+    pub text_size: u32,
+    #[serde(default)]
+    pub enter_creates_next: bool,
 }
 
 impl FromRow for AppConfig {
@@ -28,6 +39,13 @@ impl FromRow for AppConfig {
                     Box::new(e),
                 )
             })?,
+            preferences: AppPreferences {
+                locale: row.get("locale")?,
+                due_minutes: row.get("dueMinutes")?,
+                deferred_minutes: row.get("deferredMinutes")?,
+                text_size: row.get("textSize")?,
+                enter_creates_next: row.get("enterCreatesNext")?,
+            },
         })
     }
 }

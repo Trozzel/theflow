@@ -101,7 +101,7 @@ fn snapshot(conn: &Connection) -> Result<Snapshot> {
     }
     Ok(data)
 }
-// Older context snapshots have no sortOrder to compare or restore.
+// Older snapshots omit tag order or notes.
 fn matches_recorded_row(current: Option<&Value>, recorded: Option<&Value>) -> bool {
     if current == recorded {
         return true;
@@ -109,12 +109,17 @@ fn matches_recorded_row(current: Option<&Value>, recorded: Option<&Value>) -> bo
     let (Some(current), Some(recorded)) = (current, recorded) else {
         return false;
     };
-    if recorded["table"] != "contexts" || recorded["fields"].get("sortOrder").is_some() {
+    let column = match recorded["table"].as_str() {
+        Some("contexts") => "sortOrder",
+        Some("tasks" | "projects") if current["fields"]["notes"].is_null() => "notes",
+        _ => return false,
+    };
+    if recorded["fields"].get(column).is_some() {
         return false;
     }
     let mut comparable = current.clone();
     if let Some(fields) = comparable["fields"].as_object_mut() {
-        fields.remove("sortOrder");
+        fields.remove(column);
     }
     comparable == *recorded
 }
@@ -291,8 +296,12 @@ fn restore(conn: &Connection, changes: &[Change]) -> Result<()> {
             // Obtain identifiers from trusted schema metadata only.
             for col in conn.prepare("SELECT name FROM pragma_table_info(?) WHERE name NOT IN ('uniqueId','uuid') ORDER BY cid")?.query_map([table],|r|r.get::<_,String>(0))? {
                 let col=col?;
-                // Version 8 and earlier journal entries predate manual tag order.
-                if table=="contexts" && col=="sortOrder" && !fields.contains_key(&col){continue;}
+                // Older changes leave fields introduced by later migrations alone.
+                if matches!((table, col.as_str()), ("contexts", "sortOrder") | ("tasks" | "projects", "notes"))
+                    && !fields.contains_key(&col)
+                {
+                    continue;
+                }
                 let val=fields.get(&col).ok_or(rusqlite::Error::InvalidQuery)?;
                 vals.push(match val {
                     Value::Null=>Sql::Null,Value::String(s)=>if let Some(target)=reference(table,&col){
