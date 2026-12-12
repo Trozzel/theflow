@@ -32,6 +32,15 @@ pub struct Entry {
     pub cursor: i64,
     pub action: Action,
 }
+#[derive(Serialize)]
+pub struct SyncStatus {
+    pub cursor: i64,
+    pub server_url: Option<String>,
+    pub pending: i64,
+    pub conflicts: i64,
+    pub automatic: bool,
+    pub last_success: Option<i64>,
+}
 fn invalid<T>(_: T) -> rusqlite::Error {
     rusqlite::Error::InvalidQuery
 }
@@ -230,6 +239,49 @@ impl super::sqlite_db::Db {
     pub fn sync_cursor(&self) -> Result<i64> {
         self.conn
             .query_row("SELECT cursor FROM sync_state WHERE id=1", [], |r| r.get(0))
+    }
+
+    pub fn sync_status(&self) -> Result<SyncStatus> {
+        self.conn.query_row(
+            "SELECT cursor, serverUrl,
+                (SELECT count(*) FROM journal WHERE sent=0),
+                (SELECT count(*) FROM journal WHERE sent=-1),
+                automatic, lastSuccess
+             FROM sync_state WHERE id=1",
+            [],
+            |row| Ok(SyncStatus {
+                cursor: row.get(0)?,
+                server_url: row.get(1)?,
+                pending: row.get(2)?,
+                conflicts: row.get(3)?,
+                automatic: row.get(4)?,
+                last_success: row.get(5)?,
+            }),
+        )
+    }
+
+    pub fn bind_sync_server(&self, server_url: &str) -> Result<bool> {
+        self.conn.execute(
+            "UPDATE sync_state SET serverUrl=?1
+             WHERE id=1 AND (serverUrl IS NULL OR serverUrl=?1)",
+            [server_url],
+        ).map(|rows| rows == 1)
+    }
+
+    pub fn set_automatic_sync(&self, automatic: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sync_state SET automatic=?1 WHERE id=1",
+            [automatic],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_sync_success(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sync_state SET lastSuccess=unixepoch() WHERE id=1",
+            [],
+        )?;
+        Ok(())
     }
 }
 

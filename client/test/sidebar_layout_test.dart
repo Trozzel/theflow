@@ -1,14 +1,101 @@
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:theflow/inbox_store.dart';
 import 'package:theflow/main.dart';
+import 'package:theflow/screen_heading.dart';
 import 'package:theflow/workspace_sidebar.dart';
 
 void main() {
   LiveTestWidgetsFlutterBinding();
+  testWidgets('iPhone headings make room for titles and larger text', (
+    tester,
+  ) async {
+    final directory = await Directory.systemTemp.createTemp('theflow-heading-');
+    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = InboxStore('${directory.path}/tasks.sqlite');
+    await store.setPreferences(const AppPreferences(textSize: 130));
+    const projectName = 'Planning a camping trip';
+    final project = await store.createProject(projectName);
+    await store.capture('Pack the tent', project.id);
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+    await tester.pumpAndSettle();
+
+    final header = find.byType(ScreenHeading);
+    Finder title(String text) =>
+        find.descendant(of: header, matching: find.text(text));
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    void expectHeading(String text) {
+      final found = title(text);
+      expect(found, findsOneWidget);
+      expect(
+        tester.renderObject<RenderParagraph>(found).didExceedMaxLines,
+        isFalse,
+      );
+      expect(
+        tester.getTopLeft(found).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(find.byTooltip('Undo')).dy),
+      );
+      expect(tester.takeException(), isNull);
+    }
+
+    Future<void> navigate(String view) async {
+      await tap(find.byTooltip('Navigation'));
+      final choice = find.byKey(ValueKey('perspective-$view'));
+      if (choice.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          choice.hitTestable(),
+          70,
+          scrollable: find.descendant(
+            of: find.byType(PerspectiveRail),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+      await tap(choice);
+    }
+
+    expectHeading('Inbox');
+    final narrowSize = tester.widget<Text>(title('Inbox')).style!.fontSize!;
+    await tester.binding.setSurfaceSize(const Size(430, 860));
+    await tester.pumpAndSettle();
+    final wider = tester.widget<Text>(title('Inbox'));
+    expect(wider.style!.fontSize, greaterThan(narrowSize));
+    expect(
+      MediaQuery.textScalerOf(tester.element(title('Inbox'))).scale(20),
+      26,
+    );
+
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    await tester.pumpAndSettle();
+    for (final view in ['Available', 'Forecast', 'History']) {
+      await navigate(view);
+      expectHeading(view);
+    }
+    await navigate('Review');
+    await tap(find.widgetWithText(ListTile, projectName));
+    expectHeading('Review');
+    await navigate('Projects');
+    await tap(find.widgetWithText(ListTile, projectName));
+    expectHeading(projectName);
+    await tap(find.byTooltip('Project settings'));
+    expectHeading('Project details');
+    await tap(find.byTooltip('Back to tasks'));
+    await tap(find.byTooltip('Actions for Pack the tent'));
+    await tap(find.text('Task details'));
+    expectHeading('Task details');
+  });
+
   testWidgets('stacked navigation and resizable sidebar fit short windows', (
     tester,
   ) async {

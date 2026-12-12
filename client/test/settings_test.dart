@@ -10,6 +10,55 @@ import 'package:theflow/settings.dart';
 void main() {
   LiveTestWidgetsFlutterBinding();
 
+  testWidgets(
+    'Sync opens from phone Settings and rejects a plaintext address',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final dir = await Directory.systemTemp.createTemp(
+        'theflow-sync-settings-',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final store = InboxStore('${dir.path}/tasks.sqlite');
+      await store.capture('Existing task');
+      await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('Navigation'));
+      await tap(find.byTooltip('Settings (⌘,)'));
+      await tap(find.widgetWithText(OutlinedButton, 'Sync'));
+      expect(find.text('1 local change to send'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'HTTPS server address'),
+        'http://example.test',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Access token'),
+        'fixture-token',
+      );
+      await tap(find.text('Sync now'));
+      expect(
+        find.text('Enter the sync server’s HTTPS address.'),
+        findsOneWidget,
+      );
+      expect((await store.syncStatus()).serverUrl, isNull);
+      expect((await store.list()).single.name, 'Existing task');
+      await tap(find.widgetWithText(TextButton, 'Close'));
+      expect(find.byType(SettingsDialog), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
   testWidgets('Mac Settings saves date defaults, locale and text size', (
     tester,
   ) async {

@@ -46,10 +46,16 @@ class AppTextScaler extends TextScaler {
 }
 
 class SettingsDialog extends StatefulWidget {
-  const SettingsDialog({super.key, required this.initial, required this.store});
+  const SettingsDialog({
+    super.key,
+    required this.initial,
+    required this.store,
+    required this.openSync,
+  });
 
   final AppPreferences initial;
   final InboxStore store;
+  final VoidCallback openSync;
 
   @override
   State<SettingsDialog> createState() => _SettingsDialogState();
@@ -290,6 +296,11 @@ class _SettingsDialogState extends State<SettingsDialog> {
               const Divider(height: 1),
               calendarSettings(context),
             ],
+            OutlinedButton.icon(
+              onPressed: saving ? null : widget.openSync,
+              icon: const Icon(Icons.sync),
+              label: const Text('Sync'),
+            ),
             if (error case final message?)
               Text(
                 message,

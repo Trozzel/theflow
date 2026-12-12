@@ -8,6 +8,7 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    SyncKeychain.register(messenger: engineBridge.applicationRegistrar.messenger())
 
     let timeZoneChannel = FlutterMethodChannel(
       name: "theflow/device_timezone",

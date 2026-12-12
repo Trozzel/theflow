@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'screen_heading.dart';
+
 import 'inbox_store.dart';
 import 'capture_field.dart';
 import 'notes.dart';
@@ -100,18 +102,15 @@ class TaskInspector extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: 'Back to tasks',
-                onPressed: busy ? null : onClose,
-                icon: const Icon(Icons.arrow_back),
-              ),
-              Expanded(
-                child: Text('Task details', style: theme.textTheme.titleLarge),
-              ),
-              if (undoButton != null) undoButton!,
-            ],
+          child: ScreenHeading(
+            title: 'Task details',
+            style: theme.textTheme.titleLarge!,
+            navigation: IconButton(
+              tooltip: 'Back to tasks',
+              onPressed: busy ? null : onClose,
+              icon: const Icon(Icons.arrow_back),
+            ),
+            actions: undoButton,
           ),
         ),
         Expanded(

@@ -207,6 +207,10 @@ enum Request {
     },
     PendingActions,
     SyncCursor,
+    SyncStatus,
+    SetAutomaticSync { automatic: bool },
+    RecordSyncSuccess,
+    BindSyncServer { server_url: String },
     AcceptEntry {
         entry: crate::db::journal::Entry,
     },
@@ -331,6 +335,21 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
         Request::Undo => json!({"undone":db.undo()?}),
         Request::PendingActions => json!(db.pending_actions()?),
         Request::SyncCursor => json!(db.sync_cursor()?),
+        Request::SyncStatus => json!(db.sync_status()?),
+        Request::SetAutomaticSync { automatic } => {
+            db.set_automatic_sync(automatic)?;
+            json!({})
+        }
+        Request::RecordSyncSuccess => {
+            db.record_sync_success()?;
+            json!({})
+        }
+        Request::BindSyncServer { server_url } => {
+            if !db.bind_sync_server(&server_url)? {
+                return Err("This database is already using another sync server.".into());
+            }
+            json!({})
+        }
         Request::AcceptEntry { entry } => {
             db.accept_entry(&entry)?;
             json!({})

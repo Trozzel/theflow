@@ -26,6 +26,7 @@ class MainFlutterWindow: NSWindow, NSToolbarDelegate, NSDraggingDestination {
     self.titleVisibility = .hidden
     self.setFrame(windowFrame, display: true)
     forecastCalendar = ForecastCalendarBridge(messenger: flutterViewController.engine.binaryMessenger)
+    SyncKeychain.register(messenger: flutterViewController.engine.binaryMessenger)
 
     let timeZoneChannel = FlutterMethodChannel(
       name: "theflow/device_timezone",

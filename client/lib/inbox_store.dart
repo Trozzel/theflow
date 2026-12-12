@@ -266,12 +266,67 @@ class SidebarDestination {
       : {'kind': 'relative', 'anchor': anchor, 'after': after};
 }
 
+class SyncStatus {
+  SyncStatus.fromJson(Map row)
+    : cursor = row['cursor'] as int,
+      serverUrl = row['server_url'] as String?,
+      pending = row['pending'] as int,
+      conflicts = row['conflicts'] as int,
+      automatic = row['automatic'] as bool,
+      lastSuccess = row['last_success'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              (row['last_success'] as int) * 1000,
+            );
+
+  final int cursor, pending, conflicts;
+  final String? serverUrl;
+  final bool automatic;
+  final DateTime? lastSuccess;
+}
+
 class InboxStore {
   final String path;
   const InboxStore(this.path);
 
   Future<Object?> _call(Map<String, Object?> command) =>
       Isolate.run(() => _dispatch(path, command));
+
+  Future<SyncStatus> syncStatus() async =>
+      SyncStatus.fromJson(await _call({'operation': 'sync_status'}) as Map);
+
+  Future<void> setAutomaticSync(bool automatic) async {
+    await _call({'operation': 'set_automatic_sync', 'automatic': automatic});
+  }
+
+  Future<void> recordSyncSuccess() async {
+    await _call({'operation': 'record_sync_success'});
+  }
+
+  Future<void> bindSyncServer(String url) async {
+    await _call({'operation': 'bind_sync_server', 'server_url': url});
+  }
+
+  Future<List<Map>> pendingSyncActions() async =>
+      (await _call({'operation': 'pending_actions'}) as List).cast<Map>();
+
+  Future<void> acceptSyncEntry(Map entry) async {
+    await _call({'operation': 'accept_entry', 'entry': entry});
+  }
+
+  Future<List<Map>> syncConflicts() async =>
+      (await _call({'operation': 'conflicts'}) as List).cast<Map>();
+
+  Future<void> resolveSyncConflict(
+    String id, {
+    required bool applyLocal,
+  }) async {
+    await _call({
+      'operation': 'resolve_conflict',
+      'id': id,
+      'apply_local': applyLocal,
+    });
+  }
 
   Future<List<InboxTask>> list([int project = 1]) async {
     final zone = await _deviceZone();

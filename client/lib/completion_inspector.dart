@@ -4,6 +4,7 @@ import 'inbox_store.dart';
 import 'notes.dart';
 import 'planner_date_field.dart';
 import 'repeat_editor.dart';
+import 'screen_heading.dart';
 
 class CompletionControls extends StatelessWidget {
   const CompletionControls({
@@ -130,21 +131,15 @@ class ProjectInspector extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Back to tasks',
-                    onPressed: busy ? null : onClose,
-                    icon: const Icon(Icons.arrow_back),
-                  ),
-                  Expanded(
-                    child: Text(
-                      'Project details',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
-                  if (undoButton != null) undoButton!,
-                ],
+              ScreenHeading(
+                title: 'Project details',
+                style: Theme.of(context).textTheme.titleLarge!,
+                navigation: IconButton(
+                  tooltip: 'Back to tasks',
+                  onPressed: busy ? null : onClose,
+                  icon: const Icon(Icons.arrow_back),
+                ),
+                actions: undoButton,
               ),
               const SizedBox(height: 18),
               TextFormField(

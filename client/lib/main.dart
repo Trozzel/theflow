@@ -18,6 +18,9 @@ import 'settings.dart';
 import 'planner_dates.dart';
 import 'notes.dart';
 import 'forecast_agenda.dart';
+import 'screen_heading.dart';
+import 'sync_controller.dart';
+import 'sync_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -111,6 +114,8 @@ class _InboxState extends State<Inbox> {
   ThemeMode appearance = ThemeMode.system;
   AppPreferences preferences = const AppPreferences();
   bool settingsLoaded = false;
+  SyncController? syncController;
+  bool syncRefreshPending = false;
   bool nativeToolbar = false;
   static const windowToolbar = MethodChannel('theflow/window_toolbar');
   ({bool enabled, bool open})? lastDetailsState;
@@ -248,6 +253,8 @@ class _InboxState extends State<Inbox> {
   }
 
   late final lifecycle = AppLifecycleListener(
+    onStateChange: (state) =>
+        syncController?.setActive(state == AppLifecycleState.resumed),
     onResume: () {
       if (!hasUnsavedChanges) refresh();
     },
@@ -275,6 +282,7 @@ class _InboxState extends State<Inbox> {
     deferralClock?.cancel();
     inspectorSaveTimer?.cancel();
     lifecycle.dispose();
+    syncController?.dispose();
     searchText.dispose();
     searchFocus.dispose();
     projectSettingsFocus.dispose();
@@ -288,12 +296,14 @@ class _InboxState extends State<Inbox> {
     Object? savedInspector,
   ]) async {
     if (busy) return;
+    var changed = false;
     setState(() {
       busy = true;
       error = null;
     });
     try {
       final db = store ??= await widget.openStore();
+      if (!mounted) return;
       if (!settingsLoaded) {
         final stored = ThemeMode.values.byName(await db.appearance());
         final storedPreferences = await db.preferences();
@@ -305,7 +315,34 @@ class _InboxState extends State<Inbox> {
         widget.onPreferences?.call(preferences);
         await configureToolbar();
       }
-      if (action != null) await action(db);
+      if (syncController == null) {
+        final controller = SyncController(
+          db,
+          canSync: () =>
+              mounted &&
+              !busy &&
+              !hasUnsavedChanges &&
+              ModalRoute.of(context)?.isCurrent == true,
+          onChanges: () {
+            if (!mounted) return;
+            if (busy) {
+              syncRefreshPending = true;
+            } else {
+              unawaited(refresh());
+            }
+          },
+        );
+        syncController = controller;
+        final state = WidgetsBinding.instance.lifecycleState;
+        controller.setActive(
+          state == null || state == AppLifecycleState.resumed,
+        );
+        unawaited(controller.initialize());
+      }
+      if (action != null) {
+        await action(db);
+        changed = true;
+      }
       final updatedTags = await db.listTags();
       final entries = await db.sidebar();
       final workspaceProjects = entries
@@ -397,10 +434,12 @@ class _InboxState extends State<Inbox> {
     } finally {
       if (mounted) {
         setState(() => busy = false);
-        if (searchPending) {
-          searchPending = false;
-          if (view == 'Search') await refresh();
-        }
+        if (changed) syncController?.localEdit();
+        final refreshAgain =
+            syncRefreshPending || (searchPending && view == 'Search');
+        syncRefreshPending = false;
+        searchPending = false;
+        if (refreshAgain) await refresh();
       }
     }
   }
@@ -1133,7 +1172,8 @@ class _InboxState extends State<Inbox> {
     final value = await showDialog<AppPreferences>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => SettingsDialog(initial: preferences, store: db),
+      builder: (_) =>
+          SettingsDialog(initial: preferences, store: db, openSync: openSync),
     );
     if (!mounted || value == null) return;
     setState(() {
@@ -1141,6 +1181,18 @@ class _InboxState extends State<Inbox> {
       calendarRevision++;
     });
     widget.onPreferences?.call(value);
+  }
+
+  Future<void> openSync() async {
+    final controller = syncController;
+    if (controller == null || busy || !await finishInspectorEdits() || !mounted)
+      return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SyncDialog(controller: controller),
+    );
+    if (mounted) await refresh();
   }
 
   Widget perspectiveRail(BuildContext context, {required bool drawer}) =>
@@ -1698,11 +1750,10 @@ class _InboxState extends State<Inbox> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
+        ResponsiveHeading(
           review.name,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.titleLarge,
+          style: Theme.of(context).textTheme.titleLarge!,
+          maxLines: 3,
         ),
         Wrap(
           spacing: 10,
@@ -1957,6 +2008,65 @@ class _InboxState extends State<Inbox> {
     ],
   );
 
+  Widget workspaceHeading(Project? project, {required bool compact}) {
+    final showProject = view == 'Projects' && project != null;
+    return ScreenHeading(
+      title: showProject ? project.name : view ?? Project.inbox.name,
+      style: TextStyle(
+        fontFamily: 'Georgia',
+        fontSize: 32,
+        color: colors.onSurface,
+      ),
+      minSize: 24,
+      navigation: compact
+          ? Builder(
+              builder: (context) => IconButton(
+                tooltip: 'Navigation',
+                onPressed: () => Scaffold.of(context).openDrawer(),
+                icon: const Icon(Icons.menu),
+              ),
+            )
+          : null,
+      icon: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: colors.primaryContainer,
+          borderRadius: BorderRadius.circular(13),
+        ),
+        child: showProject
+            ? ProjectOrderIcon(
+                project.completion.approach,
+                size: 24,
+                color: colors.primary,
+              )
+            : Icon(switch (view) {
+                'Available' => Icons.task_alt,
+                'Projects' => Icons.account_tree_outlined,
+                'Tags' => Icons.sell_outlined,
+                'Forecast' => Icons.calendar_month_outlined,
+                'Flagged' => Icons.outlined_flag,
+                'Search' => Icons.search,
+                'History' => Icons.history,
+                'Review' => Icons.fact_check_outlined,
+                _ => Icons.inbox_outlined,
+              }, color: colors.primary),
+      ),
+      actions: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!nativeToolbar && view != null && project != null)
+            IconButton(
+              tooltip: 'Project settings',
+              focusNode: projectSettingsFocus,
+              onPressed: busy ? null : openProjectInspector,
+              icon: const Icon(Icons.tune),
+            ),
+          undoButton(),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: _buildWorkspace);
 
@@ -2176,81 +2286,13 @@ class _InboxState extends State<Inbox> {
                           child: Padding(
                             padding: EdgeInsets.symmetric(
                               horizontal: compact ? 18 : 30,
-                              vertical: 26,
+                              vertical: compact ? 12 : 26,
                             ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  children: [
-                                    if (compact)
-                                      Builder(
-                                        builder: (ctx) => IconButton(
-                                          tooltip: 'Navigation',
-                                          onPressed: () =>
-                                              Scaffold.of(ctx).openDrawer(),
-                                          icon: const Icon(Icons.menu),
-                                        ),
-                                      ),
-                                    Container(
-                                      padding: const EdgeInsets.all(10),
-                                      decoration: BoxDecoration(
-                                        color: colors.primaryContainer,
-                                        borderRadius: BorderRadius.circular(13),
-                                      ),
-                                      child:
-                                          view == 'Projects' && project != null
-                                          ? ProjectOrderIcon(
-                                              project.completion.approach,
-                                              size: 24,
-                                              color: colors.primary,
-                                            )
-                                          : Icon(switch (view) {
-                                              'Available' => Icons.task_alt,
-                                              'Projects' =>
-                                                Icons.account_tree_outlined,
-                                              'Tags' => Icons.sell_outlined,
-                                              'Forecast' =>
-                                                Icons.calendar_month_outlined,
-                                              'Flagged' => Icons.outlined_flag,
-                                              'Search' => Icons.search,
-                                              'History' => Icons.history,
-                                              'Review' =>
-                                                Icons.fact_check_outlined,
-                                              _ => Icons.inbox_outlined,
-                                            }, color: colors.primary),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        view == 'Projects' && project != null
-                                            ? project.name
-                                            : view ?? Project.inbox.name,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontFamily: 'Georgia',
-                                          fontSize: 32,
-                                          color: colors.onSurface,
-                                        ),
-                                      ),
-                                    ),
-                                    if (!nativeToolbar &&
-                                        !isInbox &&
-                                        project != null)
-                                      IconButton(
-                                        tooltip: 'Project settings',
-                                        focusNode: projectSettingsFocus,
-                                        onPressed: busy
-                                            ? null
-                                            : openProjectInspector,
-                                        icon: const Icon(Icons.tune),
-                                      ),
-
-                                    undoButton(),
-                                  ],
-                                ),
-                                const SizedBox(height: 26),
+                                workspaceHeading(project, compact: compact),
+                                SizedBox(height: compact ? 14 : 26),
                                 if (view == 'Review' && review != null)
                                   reviewHeader(review),
                                 if (project?.notes case final notes?

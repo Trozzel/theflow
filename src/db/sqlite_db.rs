@@ -45,7 +45,7 @@ impl Db {
             }
             tx.execute_batch(include_str!("../../db/migrations/001.sql"))?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=12).contains(&version) {
+        } else if !(1..=14).contains(&version) {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version < 2 {
@@ -91,6 +91,14 @@ impl Db {
         if version < 12 {
             tx.execute_batch(include_str!("../../db/migrations/012.sql"))?;
             tx.pragma_update(None, "user_version", 12)?;
+        }
+        if version < 13 {
+            tx.execute_batch(include_str!("../../db/migrations/013.sql"))?;
+            tx.pragma_update(None, "user_version", 13)?;
+        }
+        if version < 14 {
+            tx.execute_batch(include_str!("../../db/migrations/014.sql"))?;
+            tx.pragma_update(None, "user_version", 14)?;
         }
         tx.commit()?;
         let app_config = conn.query_row(GET_APP_CONFIG, [], |row| AppConfig::from_row(row))?;
