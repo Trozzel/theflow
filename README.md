@@ -6,6 +6,12 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 
 ![TheFlow Mac app with the perspective rail, project browser, and Kitchen garden task outline](docs/images/mac-workspace.png)
 
+## Videos
+
+| Watch on YouTube | What it covers |
+| --- | --- |
+| [<img src="docs/images/theflow-iphone-tutorial-thumbnail.jpg" width="240" alt="TheFlow iPhone tutorial showing the Kitchen garden project">](https://www.youtube.com/watch?v=y49G7q-eIi0) | [TheFlow for iPhone](https://www.youtube.com/watch?v=y49G7q-eIi0) · 1:53<br>Capture a task offline, file it into a project, and sync it back to Mac. |
+
 ## Workflow guides
 
 | Guide | What it covers |
