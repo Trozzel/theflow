@@ -4,6 +4,10 @@
 
 **Forecast** is a scrollable agenda. Overdue work appears first. Upcoming due dates, deferred dates, and calendar events are grouped by day, so you can see what needs to get done alongside the time you have committed.
 
+![TheFlow Forecast with overdue and upcoming tasks, a timed garden planning call, and an all-day seed swap](../images/mac-forecast.png)
+
+*Forecast with fictional tasks and calendar events.*
+
 ## Connect calendars on Mac
 
 1. Open **Settings** with **⌘,** and scroll to **Calendars**.
