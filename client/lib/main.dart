@@ -111,6 +111,11 @@ class Inbox extends StatefulWidget {
 
 class _InboxState extends State<Inbox> {
   double sidebarWidth = 216;
+  bool sidebarHidden = false;
+  bool get tablet =>
+      Theme.of(context).platform == TargetPlatform.iOS &&
+      MediaQuery.sizeOf(context).shortestSide >= 600;
+  final inspectorKey = GlobalKey();
   ThemeMode appearance = ThemeMode.system;
   AppPreferences preferences = const AppPreferences();
   bool settingsLoaded = false;
@@ -805,7 +810,9 @@ class _InboxState extends State<Inbox> {
           name: task.name,
           tags: tags,
           enabled: !busy && !hasUnsavedChanges,
-          onSelect: nativeToolbar ? () => activateTask(task, row) : null,
+          onSelect: nativeToolbar || tablet
+              ? () => activateTask(task, row)
+              : null,
           save: (value, tags, newTags) async {
             if (busy || hasUnsavedChanges) return false;
             await refresh(
@@ -1211,6 +1218,7 @@ class _InboxState extends State<Inbox> {
           quickEntry();
         },
         onView: (value) {
+          if (sidebarHidden) setState(() => sidebarHidden = false);
           if (drawer &&
               value != 'Projects' &&
               value != 'Tags' &&
@@ -1968,7 +1976,9 @@ class _InboxState extends State<Inbox> {
         row,
         ListTile(
           title: taskTitle(task, row),
-          selected: nativeToolbar && selectedRow == row,
+          selected: nativeToolbar
+              ? selectedRow == row
+              : draft?.task.id == task.id,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [flagButton(task), menu],
@@ -2008,7 +2018,11 @@ class _InboxState extends State<Inbox> {
     ],
   );
 
-  Widget workspaceHeading(Project? project, {required bool compact}) {
+  Widget workspaceHeading(
+    Project? project, {
+    required bool compact,
+    required bool canToggleSidebar,
+  }) {
     final showProject = view == 'Projects' && project != null;
     return ScreenHeading(
       title: showProject ? project.name : view ?? Project.inbox.name,
@@ -2018,7 +2032,15 @@ class _InboxState extends State<Inbox> {
         color: colors.onSurface,
       ),
       minSize: 24,
-      navigation: compact
+      navigation: canToggleSidebar
+          ? IconButton(
+              tooltip: sidebarHidden ? 'Show sidebar' : 'Hide sidebar',
+              onPressed: () => setState(() => sidebarHidden = !sidebarHidden),
+              icon: Icon(
+                sidebarHidden ? Icons.menu_open : Icons.view_sidebar_outlined,
+              ),
+            )
+          : compact
           ? Builder(
               builder: (context) => IconButton(
                 tooltip: 'Navigation',
@@ -2079,12 +2101,27 @@ class _InboxState extends State<Inbox> {
     final width =
         math.min(MediaQuery.sizeOf(context).width, constraints.maxWidth) -
         MediaQuery.paddingOf(context).horizontal;
-    final compact = width < 620;
+
+    final inspectorSpace = inspectorOpen ? _inspectorWidth + 1 : 0.0;
+    final listSpace = width - inspectorSpace;
+    const sidebarSpace =
+        PerspectiveRail.width + SidebarDivider.width + _minSidebarWidth;
+    final fitsSidebar = listSpace >= sidebarSpace + _minTaskPaneWidth;
+    final canToggleSidebar =
+        tablet && fitsSidebar && (hasListPane || view == null);
+    // Keep the list beside details, moving navigation into the drawer first.
+    final compact = width < 620 || (tablet && !fitsSidebar);
+    final hideSidebar = canToggleSidebar && sidebarHidden;
+    final tightSpacing =
+        compact ||
+        (tablet &&
+            (inspectorOpen || MediaQuery.viewInsetsOf(context).bottom > 0));
     final editing = draft;
     final editingProject = projectDraft;
     final dateDefaults = (preferences.dueMinutes, preferences.deferredMinutes);
     final inspectorOnly =
-        (editing != null || editingProject != null) && width < 1000;
+        inspectorOpen &&
+        (tablet ? listSpace < _minTaskPaneWidth : width < 1000);
     final Widget? inspector = editingProject != null
         ? ProjectInspector(
             key: ObjectKey(editingProject.fieldSession),
@@ -2123,9 +2160,8 @@ class _InboxState extends State<Inbox> {
             undoButton: inspectorOnly ? undoButton() : null,
           );
     final maxSidebarWidth =
-        (width -
+        (listSpace -
                 PerspectiveRail.width -
-                (inspector == null ? 0 : _inspectorWidth + 1) -
                 SidebarDivider.width -
                 _minTaskPaneWidth)
             .clamp(_minSidebarWidth, _maxSidebarWidth);
@@ -2137,14 +2173,7 @@ class _InboxState extends State<Inbox> {
     final showOutline = view == null || view == 'Projects' || view == 'Review';
     final isInbox = view == null;
     final showInboxProjects =
-        isInbox &&
-        !inspectorOnly &&
-        width >=
-            PerspectiveRail.width +
-                _minTaskPaneWidth +
-                _minSidebarWidth +
-                SidebarDivider.width +
-                (inspector == null ? 0 : _inspectorWidth + 1);
+        isInbox && fitsSidebar && !hideSidebar && !inspectorOnly;
     final canDragToProject =
         showInboxProjects &&
         sidebarEntries.any((entry) => entry.project != null);
@@ -2251,11 +2280,13 @@ class _InboxState extends State<Inbox> {
         },
         child: SafeArea(
           child: inspectorOnly
-              ? inspector!
+              ? KeyedSubtree(key: inspectorKey, child: inspector!)
               : Row(
                   children: [
                     if (!compact) perspectiveRail(context, drawer: false),
-                    if (!compact && (hasListPane || showInboxProjects)) ...[
+                    if (!compact &&
+                        !hideSidebar &&
+                        (hasListPane || showInboxProjects)) ...[
                       SizedBox(
                         width: sidebarWidth.clamp(
                           _minSidebarWidth,
@@ -2279,20 +2310,25 @@ class _InboxState extends State<Inbox> {
                       ),
                     ],
                     Expanded(
+                      key: const ValueKey('task-pane'),
                       child: Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 920),
                           child: Padding(
                             padding: EdgeInsets.symmetric(
-                              horizontal: compact ? 18 : 30,
-                              vertical: compact ? 12 : 26,
+                              horizontal: tightSpacing ? 18 : 30,
+                              vertical: tightSpacing ? 12 : 26,
                             ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                workspaceHeading(project, compact: compact),
-                                SizedBox(height: compact ? 14 : 26),
+                                workspaceHeading(
+                                  project,
+                                  compact: compact,
+                                  canToggleSidebar: canToggleSidebar,
+                                ),
+                                SizedBox(height: tightSpacing ? 14 : 26),
                                 if (view == 'Review' && review != null)
                                   reviewHeader(review),
                                 if (project?.notes case final notes?
@@ -2446,7 +2482,13 @@ class _InboxState extends State<Inbox> {
                     ),
                     if (inspector != null) ...[
                       const VerticalDivider(width: 1),
-                      SizedBox(width: _inspectorWidth, child: inspector),
+                      SizedBox(
+                        width: _inspectorWidth,
+                        child: KeyedSubtree(
+                          key: inspectorKey,
+                          child: inspector,
+                        ),
+                      ),
                     ],
                   ],
                 ),

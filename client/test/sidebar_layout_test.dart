@@ -11,6 +11,73 @@ import 'package:theflow/workspace_sidebar.dart';
 
 void main() {
   LiveTestWidgetsFlutterBinding();
+  testWidgets('iPad keeps the list and edit together across window changes', (
+    tester,
+  ) async {
+    final directory = await Directory.systemTemp.createTemp('theflow-ipad-');
+    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = InboxStore('${directory.path}/tasks.sqlite');
+    await store.createProject('Summer');
+    await store.capture('Plan trip');
+    await store.capture('Buy tickets');
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    Future<void> resize(double width, double height) async {
+      tester.view.physicalSize = Size(width, height);
+      await tester.binding.setSurfaceSize(Size(width, height));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await resize(1180, 820);
+    await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+    await tester.pumpAndSettle();
+    final sidebar = find.text('File in project');
+    final list = find.text('Buy tickets');
+    final details = find.text('Task details');
+    await tap(find.byTooltip('Hide sidebar'));
+    expect(sidebar, findsNothing);
+    await tap(find.byTooltip('Show sidebar'));
+    await tap(find.text('Plan trip'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(sidebar).dx, lessThan(tester.getCenter(list).dx));
+    expect(tester.getCenter(list).dx, lessThan(tester.getCenter(details).dx));
+
+    await resize(768, 1024);
+    expect(sidebar, findsNothing);
+    expect(find.byTooltip('Navigation'), findsOneWidget);
+    expect(tester.getCenter(list).dx, lessThan(tester.getCenter(details).dx));
+    final name = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == 'Name',
+    );
+    await tester.enterText(name, 'Plan summer trip');
+    await resize(430, 820);
+    expect(list, findsNothing);
+    expect(details, findsOneWidget);
+    await resize(1024, 768);
+    expect(sidebar, findsOneWidget);
+    expect(tester.widget<TextField>(name).controller!.text, 'Plan summer trip');
+    await tap(find.byTooltip('Back to tasks'));
+    expect(find.text('Plan summer trip'), findsOneWidget);
+    expect(list, findsOneWidget);
+    await tap(find.byKey(const ValueKey('perspective-Projects')));
+    await tap(find.widgetWithText(ListTile, 'Summer'));
+    await resize(820, 1180);
+    await tap(find.byTooltip('Project settings'));
+    expect(find.text('Project details'), findsOneWidget);
+    expect(find.text('No active tasks'), findsOneWidget);
+    await tap(find.byTooltip('Back to tasks'));
+    expect(find.byType(WorkspaceSidebar), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
   testWidgets('iPhone headings make room for titles and larger text', (
     tester,
   ) async {

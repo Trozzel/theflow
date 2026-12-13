@@ -1,16 +1,16 @@
-# Sync Mac and iPhone
+# Sync Mac, iPhone, and iPad
 
-Each device keeps a local SQLite workspace. TheFlow can exchange tasks, projects, tags, repeats, and review schedules through a sync service you run. Set up [the server](#run-the-sync-service) once, then connect both apps to it.
+Each device keeps a local SQLite workspace. TheFlow can exchange tasks, projects, tags, repeats, and review schedules through a sync service you run. Set up [the server](#run-the-sync-service) once, then connect each device to it.
 
-## Connect the Mac and iPhone apps
+## Connect your devices
 
 1. On the Mac, open **Settings → Sync**. For a new server, start with the device that holds your existing workspace.
 2. Under **HTTPS server address**, enter your TheFlow URL, for example `https://sync.example.com`. Under **Access token**, enter the secret configured as `THEFLOW_SYNC_TOKEN` on the server. Click **Sync now**.
-3. On iPhone, open the navigation menu, tap the Settings gear and open **Sync**. Enter the same server address and access token, then tap **Sync now**. Check for a task you recognize from the Mac.
+3. On iPhone or iPad, tap the Settings gear in the navigation rail and open **Sync**. If the rail is hidden, tap **Navigation** first. Enter the same server address and access token, then tap **Sync now**. Check for a task you recognize from the Mac.
 
 <img src="images/mac-sync.png" alt="TheFlow Mac Sync dialog with an example HTTPS address, a masked token, and Sync now" width="790">
 
-*Enter the same server address and token on both devices.*
+*Enter the same server address and token on each device.*
 
 ## Automatic sync and offline edits
 
@@ -25,9 +25,9 @@ Turn on **Automatic sync** in the Sync dialog on each device. TheFlow syncs when
 
 ## Run the sync service
 
-1. On a machine reachable by both devices, build the service from the repository root with `cargo build --release --locked --bin theflow-sync`.
+1. On a machine reachable by each device, build the service from the repository root with `cargo build --release --locked --bin theflow-sync`.
 2. Generate a random token with `openssl rand -hex 32` and save it privately. Set `THEFLOW_SYNC_TOKEN` to that value and start `./target/release/theflow-sync /absolute/path/sync.db`. Pick a writable path for the server’s database.
-3. Give the service an HTTPS address with a certificate trusted by both devices. Point your chosen subdomain at the host, then configure a reverse proxy to forward `/v1/actions` to `http://127.0.0.1:8732/v1/actions`. For example, use a separate Apache site if that server already hosts Nextcloud. [Apache reverse proxy guide](https://httpd.apache.org/docs/2.4/howto/reverse_proxy.html)
+3. Give the service an HTTPS address with a certificate trusted by each device. Point your chosen subdomain at the host, then configure a reverse proxy to forward `/v1/actions` to `http://127.0.0.1:8732/v1/actions`. For example, use a separate Apache site if that server already hosts Nextcloud. [Apache reverse proxy guide](https://httpd.apache.org/docs/2.4/howto/reverse_proxy.html)
 4. Open `https://sync.example.com/v1/actions?after=0` with your hostname substituted. A `401` response with `invalid bearer token` confirms the HTTPS route reaches TheFlow. Use the base URL in the app.
 
 For a long-running setup, run the service under a process manager such as systemd with the same database and token. A `503` from the proxy is a reason to check that the service is running and listening on `127.0.0.1:8732`.

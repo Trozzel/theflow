@@ -1,6 +1,6 @@
 # TheFlow
 
-**A local-first task planner for Mac and iPhone.** Capture commitments in Inbox, organize projects and subtasks, and use Available to find the work you can do now. Review keeps project plans current, and Forecast brings scheduled work and calendar events into one scrollable agenda.
+**A local-first task planner for Mac, iPhone, and iPad.** Capture commitments in Inbox, organize projects and subtasks, and use Available to find the work you can do now. Review keeps project plans current, and Forecast brings scheduled work and Mac calendar events into one scrollable agenda.
 
 TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://gettingthingsdone.com/what-is-gtd/).
 
@@ -23,7 +23,7 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 | [Calendars and Forecast](docs/forecast/README.md) | Choose calendars on Mac and see their events alongside your tasks. |
 | [Links and email in Notes](docs/notes/README.md) | Paste web links and drag a message from Apple Mail into a task or project. |
 | [Deferred dates and due dates](docs/dates/README.md) | Set availability and deadlines, use date shortcuts, and schedule repeating work. |
-| [Sync Mac and iPhone](docs/sync.md) | Set up a self-hosted sync server, connect both apps, and turn on automatic sync. |
+| [Sync Mac, iPhone, and iPad](docs/sync.md) | Set up a self-hosted sync server, connect your devices, and turn on automatic sync. |
 
 ## From capture to next action
 
@@ -42,9 +42,21 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 - Drag the divider beside the project, tag, or review list to resize it. Press **⌘F** to search or use **Appearance** in the title bar to choose a theme.
 - **Undo** and **Redo** are available across app restarts.
 
-## Sync your Mac and iPhone
+### Work side by side on iPad
 
-Open **Settings → Sync** on your Mac. Enter the HTTPS address and access token for your TheFlow sync server, then click **Sync now**. On iPhone, open the navigation menu, tap the Settings gear and open **Sync**. Enter the same address and token. Sync the Mac first when it already has the workspace you want on your phone.
+Tap a task title to open **Task details** beside the list. Double-tap the title to rename it in place. The layout follows the space available as you rotate the iPad or resize the window.
+
+| Window | What you can do |
+| --- | --- |
+| Wide | Keep projects, tasks, and details in view together. Use **Hide sidebar** to give the list more room, then **Show sidebar** to bring it back. |
+| Portrait | Edit a task while keeping the list visible. When the sidebar folds away, tap **Navigation** to switch projects or views. |
+| Narrow | Focus on details in a single pane. Tap **Back to tasks** to return to the list. An edit in progress stays with you when you resize the window. |
+
+To organize Inbox, drag a task onto a project under **File in project**. If the project list is hidden, close details or widen the window.
+
+## Sync your Mac, iPhone, and iPad
+
+Start on the device that already holds your workspace. Open **Settings → Sync**, enter your TheFlow server’s HTTPS address and access token, then choose **Sync now**. Repeat on each additional device with the same address and token. On iPhone and iPad, look for the Settings gear in the navigation rail. If the rail is hidden, tap **Navigation** first.
 
 Turn on **Automatic sync** on each device to sync when you open the app, after local edits, and periodically while the app is active. The apps keep edits available offline and send them once a sync succeeds. See the [sync guide with screenshots](docs/sync.md) for server setup and troubleshooting.
 
@@ -66,15 +78,22 @@ For a release build, run `flutter build macos --release` from the same directory
 
 ## Run on iPhone or iPad
 
-The Flutter iOS target uses the same Rust/SQLite library as the Mac app. Install the iOS tools in Xcode and enable Developer Mode on your device. From `client/`, run:
+The Flutter iOS target uses the same Rust/SQLite library as the Mac app. Install the iOS tools in Xcode and enable Developer Mode on your device. From the repository root, run the following commands.
 
 ```sh
+cd client
+rustup target add aarch64-apple-ios
 flutter pub get
 flutter build ios --config-only --release --no-codesign
 open ios/Runner.xcworkspace
 ```
 
-In Xcode, select your development team under **Runner → Signing & Capabilities** and choose the connected iPhone or iPad as the destination. To install a build you can launch from the Home Screen, go to **Product → Scheme → Edit Scheme → Run**, set **Build Configuration** to **Release**, and click **Run**. See [Flutter’s iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for device preparation.
+1. Connect and unlock the iPhone or iPad. Select it as the run destination next to **Runner** in Xcode.
+2. Under **Runner → Signing & Capabilities**, select your development team and enable **Automatically manage signing**. If prompted, register the device with your team.
+3. For a build you can launch from the Home Screen, open **Product → Scheme → Edit Scheme → Run** and set **Build Configuration** to **Release**.
+4. Press **⌘R** and wait for TheFlow to open on the device.
+
+See [Flutter’s iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for device preparation.
 
 ## Inside the repository
 
