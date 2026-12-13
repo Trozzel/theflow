@@ -10,7 +10,9 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 
 | Watch on YouTube | What it covers |
 | --- | --- |
-| [<img src="docs/images/theflow-iphone-tutorial-thumbnail.jpg" width="240" alt="TheFlow iPhone tutorial showing the Kitchen garden project">](https://www.youtube.com/watch?v=y49G7q-eIi0) | [TheFlow for iPhone](https://www.youtube.com/watch?v=y49G7q-eIi0) · 1:53<br>Capture a task offline, file it into a project, and sync it back to Mac. |
+| [<img src="docs/images/theflow-overview-thumbnail.jpg" width="240" alt="TheFlow overview showing the Kitchen garden project on Mac and iPhone">](https://www.youtube.com/watch?v=ZMu6cnxMTMg) | [Meet TheFlow](https://www.youtube.com/watch?v=ZMu6cnxMTMg) · 1:08<br>See how Inbox, Projects, Available, Forecast, Review, and sync fit together. |
+| [<img src="docs/images/theflow-tutorial-thumbnail.jpg" width="240" alt="TheFlow Mac tutorial showing the Kitchen garden project and its task order">](https://www.youtube.com/watch?v=EjNTqkKKf3A) | [Your first project workflow on Mac](https://www.youtube.com/watch?v=EjNTqkKKf3A) · 4:42<br>Capture a task, set up a sequential project, review it, and connect Mac and iPhone sync. |
+| [<img src="docs/images/theflow-iphone-tutorial-thumbnail.jpg" width="240" alt="TheFlow iPhone tutorial showing the Kitchen garden project">](https://www.youtube.com/watch?v=y49G7q-eIi0) | [Capture and sync on iPhone](https://www.youtube.com/watch?v=y49G7q-eIi0) · 1:53<br>Capture a task offline, file it into a project, and sync it back to Mac. |
 
 ## Workflow guides
 
