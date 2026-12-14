@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'entry_capitalization.dart';
 import 'inbox_store.dart';
 
 class CaptureDraft {
@@ -69,6 +70,7 @@ class CaptureDraft {
     int fallback, {
     String due = '',
     String deferred = '',
+    String notes = '',
   }) async {
     final resolved = resolve(names, projects: projects);
     if (resolved.name.isEmpty) throw StateError('Enter a task name.');
@@ -79,6 +81,7 @@ class CaptureDraft {
       deferred,
       resolved.tags,
       newTags: newTags,
+      notes: notes,
     );
   }
 }
@@ -218,6 +221,8 @@ class _CaptureFieldState extends State<CaptureField> {
                     const SingleActivator(LogicalKeyboardKey.tab): accept,
                 },
                 child: TextField(
+                  textCapitalization: TextCapitalization.sentences,
+                  inputFormatters: initialCapitalization,
                   controller: controller,
                   focusNode: node,
                   enabled: widget.enabled,

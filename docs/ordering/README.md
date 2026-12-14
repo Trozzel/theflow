@@ -14,7 +14,15 @@ Use **Parallel** for actions you can do in any order. Use **Sequential** when th
 1. Open **Projects** and select a project or find a parent task in its outline.
 2. On Mac, select the item and open **Details** from the title bar or press **⌘I**. On iPhone, tap the project settings icon or choose **Task details** from the parent task’s row menu.
 3. Choose **Parallel** or **Sequential** under **Task order** for a project or **Subtask order** for a parent task. The change saves automatically.
-4. Drag siblings into the order you want. Use **Available** to see which actions you can start.
+4. Drag the grip at the right of a row to reorder siblings. Use **Available** to see which actions you can start.
+
+## Nest a task
+
+In the Inbox, a project, or Review, drag a task by its title onto another task. On iPhone or iPad, touch and hold the title before dragging. Release when the destination row is outlined. The task and its subtasks move together to the end of the new parent's list. Choose **Undo** to move them back.
+
+## Show or hide blocked tasks
+
+Tasks waiting for an earlier step appear dimmed. When a view contains blocked tasks, use the eye button above the list to hide them. Select it again to show them. Each view remembers its choice until you quit TheFlow. Completing the earlier step reveals the next task automatically.
 
 Projects govern their top-level tasks. A parent task governs its own children. In a sequential project, the currently available parent can have parallel subtasks. Those siblings can proceed together while later tasks in the project wait for their group to finish.
 

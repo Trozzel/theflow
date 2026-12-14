@@ -5,10 +5,22 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDropInteractionDelegate {
   private var noteDropChannel: FlutterMethodChannel?
   private var noteDropArea: (id: Int, bounds: CGRect)?
+  private let watchInbox = WatchInboxBridge()
+
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    watchInbox.start()
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     SyncKeychain.register(messenger: engineBridge.applicationRegistrar.messenger())
+    ReminderBridge.shared.register(messenger: engineBridge.applicationRegistrar.messenger())
+    DocumentBridge.shared.register(messenger: engineBridge.applicationRegistrar.messenger())
+    watchInbox.register(messenger: engineBridge.applicationRegistrar.messenger())
 
     let timeZoneChannel = FlutterMethodChannel(
       name: "theflow/device_timezone",
@@ -77,9 +89,13 @@ import UIKit
   private static func noteLink(_ value: String) -> URL? {
     if let link = messageLink(value) { return link }
     guard let url = URL(string: value),
-          let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+          let scheme = url.scheme?.lowercased(),
           let host = url.host, !host.isEmpty else { return nil }
-    return url
+    if scheme == "obsidian" {
+      return host.lowercased() == "open" && url.path.isEmpty &&
+        url.user == nil && url.password == nil && url.port == nil ? url : nil
+    }
+    return ["https", "http"].contains(scheme) ? url : nil
   }
 
   private func dropTarget(_ interaction: UIDropInteraction, _ session: UIDropSession) -> Int? {

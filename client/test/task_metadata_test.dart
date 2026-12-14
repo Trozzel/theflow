@@ -84,60 +84,79 @@ void main() {
     }),
   );
 
-  testWidgets('note links open from the row preview and the editor', (
-    tester,
-  ) async {
-    final directory = await Directory.systemTemp.createTemp('theflow-links-');
-    addTearDown(() => directory.delete(recursive: true));
-    await tester.binding.setSurfaceSize(const Size(900, 760));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final store = InboxStore('${directory.path}/tasks.sqlite');
-    await store.capture('Review estimate');
-    final task = (await store.list()).single;
-    const url = 'https://example.test/report_(draft)?v=2#reply';
-    const prose = 'Read ($url).';
-    await store.edit(task, task.name, '', '', notes: prose);
+  for (final url in [
+    'https://example.test/report_(draft)?v=2#reply',
+    'obsidian://open?vault=MyVault&file=Personal%2FJob%20search%2FInterview',
+  ]) {
+    testWidgets(
+      'note links open from the row preview and the editor for ${Uri.parse(url).scheme}',
+      (tester) async {
+        final directory = await Directory.systemTemp.createTemp(
+          'theflow-links-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        await tester.binding.setSurfaceSize(const Size(900, 760));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final store = InboxStore('${directory.path}/tasks.sqlite');
+        await store.capture('Review estimate');
+        final task = (await store.list()).single;
+        final prose = 'Read ($url).';
+        await store.edit(task, task.name, '', '', notes: prose);
 
-    const channel = MethodChannel('theflow/web_links');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final opened = <String>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      expectSync(call.method, 'open');
-      opened.add(call.arguments as String);
-      return true;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
-    await tester.pumpAndSettle();
+        const channel = MethodChannel('theflow/web_links');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final opened = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expectSync(call.method, 'open');
+          opened.add(call.arguments as String);
+          return true;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+        await tester.pumpAndSettle();
 
-    Future<void> tap(Finder finder) async {
-      await tester.ensureVisible(finder);
-      await tester.tap(finder);
-      await tester.pumpAndSettle();
-    }
+        Future<void> tap(Finder finder) async {
+          await tester.ensureVisible(finder);
+          await tester.tap(finder);
+          await tester.pumpAndSettle();
+        }
 
-    await tester.tapOnText(
-      find.textRange.ofSubstring(url, descendentOf: find.byType(NotePreview)),
+        await tester.tapOnText(
+          find.textRange.ofSubstring(
+            url,
+            descendentOf: find.byType(NotePreview),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(opened, [url]);
+        expect(find.text('Task details'), findsNothing);
+
+        await tap(find.byTooltip('Actions for Review estimate'));
+        await tap(find.text('Task details').last);
+        await tap(find.widgetWithText(TextButton, url));
+        expect(opened, [url, url]);
+        final note = find.widgetWithText(TextField, 'Notes');
+        expect(tester.widget<TextField>(note).controller!.text, prose);
+
+        const replacement = 'https://example.test/replacement';
+        await tester.enterText(
+          note,
+          '$replacement\nfile:///tmp/local\nobsidian://new?name=Example',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.widgetWithText(TextButton, 'file:///tmp/local'),
+          findsNothing,
+        );
+        expect(
+          find.widgetWithText(TextButton, 'obsidian://new?name=Example'),
+          findsNothing,
+        );
+        await tap(find.widgetWithText(TextButton, replacement));
+        expect(opened, [url, url, replacement]);
+      },
     );
-    await tester.pumpAndSettle();
-    expect(opened, [url]);
-    expect(find.text('Task details'), findsNothing);
-
-    await tap(find.byTooltip('Actions for Review estimate'));
-    await tap(find.text('Task details').last);
-    await tap(find.widgetWithText(TextButton, url));
-    expect(opened, [url, url]);
-    final note = find.widgetWithText(TextField, 'Notes');
-    expect(tester.widget<TextField>(note).controller!.text, prose);
-
-    const replacement = 'https://example.test/replacement';
-    await tester.enterText(note, '$replacement\nfile:///tmp/local');
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextButton, 'file:///tmp/local'), findsNothing);
-    await tap(find.widgetWithText(TextButton, replacement));
-    expect(opened, [url, url, replacement]);
-  });
-
+  }
   testWidgets('task rows show tags and autosaved notes through History', (
     tester,
   ) async {

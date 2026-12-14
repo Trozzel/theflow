@@ -27,6 +27,8 @@ class MainFlutterWindow: NSWindow, NSToolbarDelegate, NSDraggingDestination {
     self.setFrame(windowFrame, display: true)
     forecastCalendar = ForecastCalendarBridge(messenger: flutterViewController.engine.binaryMessenger)
     SyncKeychain.register(messenger: flutterViewController.engine.binaryMessenger)
+    ReminderBridge.shared.register(messenger: flutterViewController.engine.binaryMessenger)
+    DocumentBridge.shared.register(messenger: flutterViewController.engine.binaryMessenger)
 
     let timeZoneChannel = FlutterMethodChannel(
       name: "theflow/device_timezone",
@@ -129,9 +131,13 @@ class MainFlutterWindow: NSWindow, NSToolbarDelegate, NSDraggingDestination {
   private static func noteLink(_ value: String) -> URL? {
     if let link = messageLink(value) { return link }
     guard let url = URL(string: value),
-          let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+          let scheme = url.scheme?.lowercased(),
           let host = url.host, !host.isEmpty else { return nil }
-    return url
+    if scheme == "obsidian" {
+      return host.lowercased() == "open" && url.path.isEmpty &&
+        url.user == nil && url.password == nil && url.port == nil ? url : nil
+    }
+    return ["https", "http"].contains(scheme) ? url : nil
   }
 
   private func dropTarget(_ sender: NSDraggingInfo) -> Int? {

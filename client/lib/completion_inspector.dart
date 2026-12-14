@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'entry_capitalization.dart';
 import 'inbox_store.dart';
 import 'notes.dart';
 import 'planner_date_field.dart';
@@ -143,6 +144,8 @@ class ProjectInspector extends StatelessWidget {
               ),
               const SizedBox(height: 18),
               TextFormField(
+                textCapitalization: TextCapitalization.sentences,
+                inputFormatters: initialCapitalization,
                 initialValue: draft.name,
                 readOnly: busy,
                 decoration: const InputDecoration(labelText: 'Project name'),

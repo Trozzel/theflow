@@ -3,8 +3,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'entry_capitalization.dart';
+
 final _noteUrl = RegExp(
-  r'''\b(?:message:(?://)?<[^<>\s]+>|(?:https?://|message:)[^\s<>"`]+)''',
+  r'''\b(?:message:(?://)?<[^<>\s]+>|(?:https?://|obsidian://|message:)[^\s<>"`]+)''',
   caseSensitive: false,
 );
 final _trailingPunctuation = RegExp(r'''[.,;:!?']+$''');
@@ -51,6 +53,11 @@ Iterable<({String text, Uri? url})> _noteParts(String note) sync* {
         ? _messageUrl(text)
         : Uri.tryParse(text);
     if (url == null || (url.scheme != 'message' && url.host.isEmpty)) continue;
+    // Only navigation links, never commands such as obsidian://new.
+    if (url.scheme == 'obsidian' &&
+        (url.authority != 'open' || url.path.isNotEmpty)) {
+      continue;
+    }
     if (match.start > offset) {
       yield (text: note.substring(offset, match.start), url: null);
     }
@@ -185,7 +192,7 @@ class NoteEditor extends StatefulWidget {
 
 class _NoteEditorState extends State<NoteEditor> {
   static int _lastDropId = 0;
-  static int? _activeDropId;
+  static final _dropEditors = <_NoteEditorState>[];
   final _dropId = ++_lastDropId;
   final _field = GlobalKey();
   late final _controller = TextEditingController(text: widget.note);
@@ -199,7 +206,8 @@ class _NoteEditorState extends State<NoteEditor> {
   void initState() {
     super.initState();
     if (_supportsDrop) {
-      _activeDropId = _dropId;
+      _dropEditors.lastOrNull?._clearDropArea();
+      _dropEditors.add(this);
       _dropChannel.setMethodCallHandler(_handleDrop);
       WidgetsBinding.instance.addPostFrameCallback(_syncDropArea);
     }
@@ -238,13 +246,20 @@ class _NoteEditorState extends State<NoteEditor> {
   }
 
   void _syncDropArea(Duration _) {
-    if (!mounted || _activeDropId != _dropId) return;
-    final bounds = _dropBounds();
-    if (bounds != _registeredBounds) {
-      _registeredBounds = bounds;
-      _setDropArea(bounds);
+    if (!mounted) return;
+    if (_dropEditors.lastOrNull == this) {
+      final bounds = _dropBounds();
+      if (bounds != _registeredBounds) {
+        _registeredBounds = bounds;
+        _setDropArea(bounds);
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback(_syncDropArea);
+  }
+
+  void _clearDropArea() {
+    _registeredBounds = null;
+    _setDropArea(null);
   }
 
   Future<void> _setDropArea(Rect? bounds) async {
@@ -288,10 +303,13 @@ class _NoteEditorState extends State<NoteEditor> {
 
   @override
   void dispose() {
-    if (_supportsDrop && _activeDropId == _dropId) {
-      _activeDropId = null;
-      _dropChannel.setMethodCallHandler(null);
-      _setDropArea(null);
+    if (_supportsDrop) {
+      final wasActive = _dropEditors.lastOrNull == this;
+      _dropEditors.remove(this);
+      if (wasActive) {
+        _clearDropArea();
+        _dropChannel.setMethodCallHandler(_dropEditors.lastOrNull?._handleDrop);
+      }
     }
     _controller.dispose();
     super.dispose();
@@ -304,6 +322,8 @@ class _NoteEditorState extends State<NoteEditor> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextFormField(
+          textCapitalization: TextCapitalization.sentences,
+          inputFormatters: initialCapitalization,
           key: _field,
           controller: _controller,
           readOnly: widget.readOnly,

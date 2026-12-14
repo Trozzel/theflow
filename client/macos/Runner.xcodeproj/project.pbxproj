@@ -29,6 +29,8 @@
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		C4A0DA752D1B400000000002 /* ForecastCalendarBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A0DA752D1B400000000001 /* ForecastCalendarBridge.swift */; };
 		C4A0DA752D1B400000000006 /* SyncKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A0DA752D1B400000000005 /* SyncKeychain.swift */; };
+		C4A0DB762D1B400000000006 /* ReminderBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A0DB762D1B400000000005 /* ReminderBridge.swift */; };
+		C4A0DC772D1B400000000006 /* DocumentBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A0DC772D1B400000000005 /* DocumentBridge.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
 
@@ -75,6 +77,8 @@
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
 		C4A0DA752D1B400000000001 /* ForecastCalendarBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastCalendarBridge.swift; sourceTree = "<group>"; };
 		C4A0DA752D1B400000000005 /* SyncKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SyncKeychain.swift; path = ../../apple/SyncKeychain.swift; sourceTree = "<group>"; };
+		C4A0DB762D1B400000000005 /* ReminderBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReminderBridge.swift; path = ../../apple/ReminderBridge.swift; sourceTree = "<group>"; };
+		C4A0DC772D1B400000000005 /* DocumentBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DocumentBridge.swift; path = ../../apple/DocumentBridge.swift; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -174,6 +178,8 @@
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				C4A0DA752D1B400000000001 /* ForecastCalendarBridge.swift */,
 				C4A0DA752D1B400000000005 /* SyncKeychain.swift */,
+				C4A0DB762D1B400000000005 /* ReminderBridge.swift */,
+				C4A0DC772D1B400000000005 /* DocumentBridge.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -363,6 +369,8 @@
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				C4A0DA752D1B400000000002 /* ForecastCalendarBridge.swift in Sources */,
 				C4A0DA752D1B400000000006 /* SyncKeychain.swift in Sources */,
+				C4A0DB762D1B400000000006 /* ReminderBridge.swift in Sources */,
+				C4A0DC772D1B400000000006 /* DocumentBridge.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);

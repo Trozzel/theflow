@@ -27,7 +27,10 @@ private final class WatchStore: NSObject, ObservableObject, WCSessionDelegate {
     func enqueue(name:String? = nil, task:UUID? = nil) {
         var updated = cache
         updated.pending.append(Edit(id: UUID(), name:name, task:task, at:Date()))
-        if save(updated) { flush() }
+        if save(updated) {
+            if name != nil { draft = "" }
+            flush()
+        }
     }
     @discardableResult private func save(_ next:Cache) -> Bool {
         do {try JSONEncoder().encode(next).write(to:file,options:.atomic); cache = next; return true}
@@ -66,7 +69,10 @@ private struct WatchInbox: View {
     var body: some View {
         List {
             TextField("Inbox task",text:$store.draft)
-            Button("Add") { store.enqueue(name:store.draft);store.draft = "" }.disabled(store.draft.isEmpty)
+                .textInputAutocapitalization(.sentences)
+            Button("Add to Inbox") {
+                store.enqueue(name: store.draft.trimmingCharacters(in: .whitespacesAndNewlines))
+            }.disabled(store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             ForEach(store.cache.items.filter { item in !store.cache.pending.contains {$0.task == item.id} }) { item in
                 Button(item.name) {store.enqueue(task:item.id)}
             }

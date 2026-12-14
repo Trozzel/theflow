@@ -2,6 +2,12 @@
 
 Each device keeps a local SQLite workspace. TheFlow can exchange tasks, projects, tags, repeats, and review schedules through a sync service you run. Set up [the server](#run-the-sync-service) once, then connect each device to it.
 
+## What stays on each device
+
+- **[Document attachments](notes/README.md)** stay beside the local database. Include the `tasks.sqlite.documents` folder when backing up `tasks.sqlite`. Sync does not back up those files.
+- **[Reminder preferences](dates/README.md#get-reminders)** are set separately on each device. If you complete a task on your Mac, your iPhone needs to sync before it can cancel its pending reminder.
+- **Note links** travel with the note. To open an Obsidian link on another device, install Obsidian and make the same vault available there.
+
 ## Connect your devices
 
 1. On the Mac, open **Settings → Sync**. For a new server, start with the device that holds your existing workspace.

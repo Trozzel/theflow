@@ -6,6 +6,18 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 
 ![TheFlow Mac app with the perspective rail, project browser, and Kitchen garden task outline](docs/images/mac-workspace.png)
 
+[Build for Mac](#run-on-macos) · [Build for iPhone or iPad](#run-on-iphone-or-ipad) · [Workflow guides](#workflow-guides) · [Set up sync](docs/sync.md)
+
+## Try a sequential project
+
+Create a project called **Plant a garden bed**, set **Task order** to **Sequential**, then add these tasks in order.
+
+1. **Measure the bed** — Add a note with the dimensions and attach a PDF of the garden plan in Details.
+2. **Buy soil** — Add the tag `#errands`. This task stays dimmed until you finish measuring.
+3. **Plant seedlings** — Set a due date and turn on **Settings → Notifications → At due time**.
+
+Use the eye button above the list to hide blocked tasks. Complete **Measure the bed** and **Buy soil** appears automatically. To break a step into smaller actions, drag another task onto its title. Drop it when the row is outlined.
+
 ## Videos
 
 | Watch on YouTube | What it covers |
@@ -18,11 +30,12 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 
 | Guide | What it covers |
 | --- | --- |
-| [Parallel and sequential work](docs/ordering/README.md) | Set the order for a project or a group of subtasks and see what becomes available next. |
+| [Parallel and sequential work](docs/ordering/README.md) | Nest tasks by dragging, reorder siblings, and show or hide blocked actions. |
 | [Project reviews](docs/review/README.md) | Set a review interval for each project and work through the review queue. |
 | [Calendars and Forecast](docs/forecast/README.md) | Choose calendars on Mac and see their events alongside your tasks. |
-| [Links and email in Notes](docs/notes/README.md) | Paste web links and drag a message from Apple Mail into a task or project. |
+| [Documents, links and email](docs/notes/README.md) | Attach a PDF or Word document and open links to Obsidian, Apple Mail, or the web. |
 | [Deferred dates and due dates](docs/dates/README.md) | Set availability and deadlines, use date shortcuts, and schedule repeating work. |
+| [Native reminders](docs/dates/README.md#get-reminders) | Choose when each device alerts you about a task or project. |
 | [Sync Mac, iPhone, and iPad](docs/sync.md) | Set up a self-hosted sync server, connect your devices, and turn on automatic sync. |
 
 ## From capture to next action
@@ -39,7 +52,9 @@ TheFlow is inspired by David Allen’s [Getting Things Done® (GTD)](https://get
 
 - Type `Buy stamps #errands @Personal` in Quick Entry to assign a tag and project as you capture. Use **Tab** to apply a suggestion and **Return** to save.
 - Select a task or project and click **Details** in the title bar or press **⌘I**. Double-click a task name to rename it in place. Right-click a row for its actions.
-- Drag the divider beside the project, tag, or review list to resize it. Press **⌘F** to search or use **Appearance** in the title bar to choose a theme.
+- Choose **Notes and scheduling** beside the new task field to add context and dates before saving.
+- Drag a task by its title to nest it under another task or move it to a project in the sidebar. Drag the grip on the right to reorder siblings.
+- Drag the dividers to resize navigation, the sidebar, and Details. Leave Details open and select another task to inspect it. Press **⌘F** to search or use **Appearance** in the title bar to choose a theme.
 - **Undo** and **Redo** are available across app restarts.
 
 ### Work side by side on iPad
@@ -52,9 +67,11 @@ Tap a task title to open **Task details** beside the list. Double-tap the title 
 | Portrait | Edit a task while keeping the list visible. When the sidebar folds away, tap **Navigation** to switch projects or views. |
 | Narrow | Focus on details in a single pane. Tap **Back to tasks** to return to the list. An edit in progress stays with you when you resize the window. |
 
-To organize Inbox, drag a task onto a project under **File in project**. If the project list is hidden, close details or widen the window.
+To organize Inbox, drag a task onto a project under **File in project**. In Projects, drag a task to another project in the sidebar to move its whole subtree. If the project list is hidden, close details or widen the window. To nest tasks on iPhone or iPad, touch and hold a title, then drag it onto the new parent.
 
 ## Sync your Mac, iPhone, and iPad
+
+TheFlow works offline without an account. Sync is optional and uses a server you run. Attached documents stay on the device where you added them, and each device has its own notification settings.
 
 Start on the device that already holds your workspace. Open **Settings → Sync**, enter your TheFlow server’s HTTPS address and access token, then choose **Sync now**. Repeat on each additional device with the same address and token. On iPhone and iPad, look for the Settings gear in the navigation rail. If the rail is hidden, tap **Navigation** first.
 
@@ -89,11 +106,15 @@ open ios/Runner.xcworkspace
 ```
 
 1. Connect and unlock the iPhone or iPad. Select it as the run destination next to **Runner** in Xcode.
-2. Under **Runner → Signing & Capabilities**, select your development team and enable **Automatically manage signing**. If prompted, register the device with your team.
+2. Under **Signing & Capabilities**, select the same development team for **Runner** and **RunnerWatch** and enable **Automatically manage signing**. If prompted, register the device with your team.
 3. For a build you can launch from the Home Screen, open **Product → Scheme → Edit Scheme → Run** and set **Build Configuration** to **Release**.
 4. Press **⌘R** and wait for TheFlow to open on the device.
 
 See [Flutter’s iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for device preparation.
+
+### Apple Watch capture (experimental)
+
+The iOS project includes a **RunnerWatch** companion target. With the watchOS platform installed in Xcode, use a paired Watch to test capturing a task. Enter or dictate a title in **Inbox task**, then tap **Add to Inbox**. The Watch queues the capture until the paired iPhone receives it. Open TheFlow on the phone to check Inbox. This workflow still needs verification on a physical Watch.
 
 ## Inside the repository
 

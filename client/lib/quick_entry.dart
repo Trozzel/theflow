@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'inbox_store.dart';
 import 'capture_field.dart';
+import 'notes.dart';
 import 'planner_date_field.dart';
 
 class QuickEntry extends StatefulWidget {
@@ -24,6 +25,7 @@ class QuickEntry extends StatefulWidget {
 class _QuickEntryState extends State<QuickEntry> {
   final capture = CaptureDraft();
   String due = '', deferred = '';
+  String notes = '';
 
   @override
   void initState() {
@@ -56,6 +58,7 @@ class _QuickEntryState extends State<QuickEntry> {
         widget.defaultProject ?? Project.inbox.id,
         due: due,
         deferred: deferred,
+        notes: notes,
       );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -72,7 +75,7 @@ class _QuickEntryState extends State<QuickEntry> {
     canPop: !saving,
     child: AlertDialog(
       title: Text(
-        widget.initialDraft == null ? 'Quick Entry' : 'Schedule new task',
+        widget.initialDraft == null ? 'Quick Entry' : 'New task details',
       ),
       content: SizedBox(
         width: 420,
@@ -123,6 +126,11 @@ class _QuickEntryState extends State<QuickEntry> {
                 value: deferred,
                 enabled: !saving,
                 onChanged: (s) => setState(() => deferred = s),
+              ),
+              NoteEditor(
+                note: notes,
+                readOnly: saving,
+                onChanged: (text) => setState(() => notes = text),
               ),
               if (widget.tags.isNotEmpty)
                 Wrap(

@@ -9,6 +9,11 @@ use std::ffi::{CStr, CString, c_char};
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 enum Request {
+    UpcomingReminders {
+        due: bool,
+        minutes: u16,
+        deferred: bool,
+    },
     Appearance,
     Preferences,
     SetPreferences {
@@ -26,6 +31,7 @@ enum Request {
         #[serde(default)]
         new_tags: Vec<String>,
         name: String,
+        notes: Option<String>,
         project: i64,
         tags: Vec<i64>,
         zone: Option<String>,
@@ -290,6 +296,9 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
     let request = serde_json::from_str(request)?;
     let mut db = Db::connect(path)?;
     Ok(match request {
+        Request::UpcomingReminders { due, minutes, deferred } => {
+            json!(db.upcoming_reminders(due, minutes, deferred, Utc::now().timestamp())?)
+        }
         Request::GetTimezone => json!(db.config().time_zone.name()),
         Request::SetTimezone { zone } => {
             db.set_timezone(zone.parse()?)?;
@@ -376,9 +385,11 @@ fn dispatch(path: &str, request: &str) -> Result<Value, Box<dyn std::error::Erro
             let local = field.parse_local(&input, zone, Utc::now(), &db.config().preferences)?;
             json!(local.format("%Y-%m-%d %H:%M").to_string())
         },
-        Request::QuickEntry {name,project,tags,new_tags,zone,due,deferred} => {
-            let zone=zone.as_deref().map(str::parse).transpose()?.unwrap_or(db.config().time_zone);
-            json!(db.quick_entry_with_tags(&name,project,tags,new_tags,[due,deferred],zone)?)
+        Request::QuickEntry { name, notes, project, tags, new_tags, zone, due, deferred } => {
+            let zone = zone.as_deref().map(str::parse).transpose()?.unwrap_or(db.config().time_zone);
+            json!(db.quick_entry_with_details(
+                &name, project, tags, new_tags, [due, deferred], zone, notes.as_deref()
+            )?)
         },
         Request::Capture { name, due, project, parent } => {
             json!({"id":db.capture_under(project.unwrap_or(1), parent, &name,due)?})

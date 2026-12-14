@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'screen_heading.dart';
 
+import 'documents.dart';
 import 'inbox_store.dart';
 import 'capture_field.dart';
 import 'notes.dart';
@@ -151,6 +152,13 @@ class TaskInspector extends StatelessWidget {
                   onChanged();
                 },
               ),
+              if (documentsSupported)
+                DocumentList(
+                  key: ValueKey(draft.task.id),
+                  store: store,
+                  taskId: draft.task.id,
+                  allowAdd: true,
+                ),
               const SizedBox(height: 22),
               Text(
                 'Time zone  ${draft.task.timezone}',

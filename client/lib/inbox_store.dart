@@ -286,11 +286,34 @@ class SyncStatus {
 }
 
 class InboxStore {
+  static const watchInbox = MethodChannel('theflow/watch_inbox');
   final String path;
   const InboxStore(this.path);
 
   Future<Object?> _call(Map<String, Object?> command) =>
       Isolate.run(() => _dispatch(path, command));
+
+  Future<bool> receiveWatchCaptures() async {
+    final List<Map<Object?, Object?>>? captures;
+    try {
+      captures = await watchInbox.invokeListMethod<Map<Object?, Object?>>(
+        'pending',
+      );
+    } on MissingPluginException {
+      return false;
+    }
+    if (captures == null || captures.isEmpty) return false;
+    for (final capture in captures) {
+      final id = capture['id'] as String;
+      await _call({
+        'operation': 'watch_edit',
+        'id': id,
+        'edit': {'kind': 'capture', 'name': capture['name'] as String},
+      });
+      await watchInbox.invokeMethod<void>('acknowledge', id);
+    }
+    return true;
+  }
 
   Future<SyncStatus> syncStatus() async =>
       SyncStatus.fromJson(await _call({'operation': 'sync_status'}) as Map);
@@ -327,6 +350,20 @@ class InboxStore {
       'apply_local': applyLocal,
     });
   }
+
+  Future<List<Map>> upcomingReminders(
+    bool due,
+    int minutes,
+    bool deferred,
+  ) async =>
+      (await _call({
+                'operation': 'upcoming_reminders',
+                'due': due,
+                'minutes': minutes,
+                'deferred': deferred,
+              })
+              as List)
+          .cast<Map>();
 
   Future<List<InboxTask>> list([int project = 1]) async {
     final zone = await _deviceZone();
@@ -426,6 +463,7 @@ class InboxStore {
     String deferred,
     Set<int> tags, {
     Set<String> newTags = const {},
+    String notes = '',
   }) async {
     await _call({
       'operation': 'quick_entry',
@@ -435,6 +473,7 @@ class InboxStore {
       'deferred': change(null, deferred.trim()),
       'tags': tags.toList(),
       'new_tags': newTags.toList(),
+      'notes': notes,
       'zone': await _deviceZone(),
     });
   }

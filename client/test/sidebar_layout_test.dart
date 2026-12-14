@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show MethodChannel, MethodCall;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,6 +53,26 @@ void main() {
     expect(tester.getCenter(sidebar).dx, lessThan(tester.getCenter(list).dx));
     expect(tester.getCenter(list).dx, lessThan(tester.getCenter(details).dx));
 
+    Finder handle(String label) =>
+        find.byWidgetPredicate((w) => w is SidebarDivider && w.label == label);
+    final rail = find.byType(PerspectiveRail);
+    final originalRail = tester.getSize(rail).width;
+    await tester.drag(handle('Resize navigation'), const Offset(40, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(rail).width, greaterThan(originalRail));
+    final edge = handle('Resize details');
+    final before = tester.getCenter(edge).dx;
+    await tester.drag(edge, const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    final after = tester.getCenter(edge).dx;
+    expect(after, lessThan(before));
+    expect(
+      tester.getSize(find.byKey(const ValueKey('task-pane'))).width,
+      greaterThanOrEqualTo(400),
+    );
+    await resize(768, 1024);
+    await resize(1180, 820);
+    expect(tester.getCenter(edge).dx, after);
     await resize(768, 1024);
     expect(sidebar, findsNothing);
     expect(find.byTooltip('Navigation'), findsOneWidget);
@@ -217,7 +239,9 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('perspective-Projects')));
     await tester.pumpAndSettle();
-    final divider = find.byType(SidebarDivider);
+    final divider = find.byWidgetPredicate(
+      (w) => w is SidebarDivider && w.label == 'Resize sidebar',
+    );
     final initialWidth = tester.getSize(sidebar).width;
     Future<void> dragDivider(double distance) async {
       await tester.drag(
@@ -257,6 +281,108 @@ void main() {
     expect(divider, findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Project drag moves a subtree and keeps details open',
+    (tester) async {
+      final mac = defaultTargetPlatform == TargetPlatform.macOS;
+      const channel = MethodChannel('theflow/window_toolbar');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      if (mac) {
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => call.method == 'configure' ? true : null,
+        );
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      final dir = await Directory.systemTemp.createTemp(
+        'theflow-project-drop-',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final store = InboxStore('${dir.path}/tasks.sqlite');
+      final source = await store.createProject('Garden');
+      final destination = await store.createProject('House');
+      await store.capture('Plan beds', source.id);
+      final task = (await store.list(source.id)).single;
+      await store.capture('Measure', source.id, task.key);
+      await store.capture('Paint fence', destination.id);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1180, 820);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.binding.setSurfaceSize(const Size(1180, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byKey(const ValueKey('perspective-Projects')));
+      await tap(find.byKey(ValueKey('project-drop-${source.id}')));
+      if (mac) {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(const MethodCall('toggleDetails')),
+          null,
+        );
+        await tester.pumpAndSettle();
+      } else {
+        await tap(find.byTooltip('Project settings'));
+      }
+      final title = find.descendant(
+        of: find.byType(ReorderableListView),
+        matching: find.text('Plan beds'),
+      );
+      await tap(title);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('Task details'), findsOneWidget);
+      await tap(find.byKey(ValueKey('project-drop-${source.id}')));
+      expect(find.text('Project details'), findsOneWidget);
+      await tap(title);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final drag = await tester.startGesture(
+        tester.getCenter(title),
+        kind: mac ? PointerDeviceKind.mouse : PointerDeviceKind.touch,
+      );
+      await drag.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      for (final project in [source, destination]) {
+        final target = find.byKey(ValueKey('project-drop-${project.id}'));
+        await drag.moveTo(tester.getCenter(target));
+        await tester.pump();
+        final row = find.descendant(
+          of: target,
+          matching: find.byType(ListTile),
+        );
+        expect(
+          tester.widget<ListTile>(row).tileColor != null,
+          project == destination,
+        );
+      }
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(await store.list(source.id), isEmpty);
+      final moved = await store.list(destination.id);
+      expect(moved.singleWhere((t) => t.id == task.id).position, 1);
+      expect(moved.singleWhere((t) => t.name == 'Measure').parent, task.key);
+      expect(find.text('Project details'), findsOneWidget);
+      await tap(find.byKey(ValueKey('project-drop-${destination.id}')));
+      expect(find.text('Project details'), findsOneWidget);
+      expect(title, findsOneWidget);
+      await tap(find.byTooltip('Undo'));
+      expect((await store.list(source.id)).length, 2);
+      expect((await store.list(destination.id)).single.name, 'Paint fence');
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.macOS,
+    }),
+  );
 
   testWidgets('Inbox task drops onto a nested project and can be undone', (
     tester,

@@ -8,6 +8,41 @@ import 'package:theflow/main.dart';
 
 void main() {
   LiveTestWidgetsFlutterBinding();
+  testWidgets('Capture suggests an initial capital and leaves tags alone', (
+    tester,
+  ) async {
+    final dir = await Directory.systemTemp.createTemp('theflow-case-');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = InboxStore('${dir.path}/tasks.sqlite');
+    await tester.pumpWidget(TheFlowApp(openDatabase: () async => store));
+    await tester.pumpAndSettle();
+    final capture = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == 'New task',
+    );
+    expect(
+      tester.widget<TextField>(capture).textCapitalization,
+      TextCapitalization.sentences,
+    );
+    await tester.enterText(capture, 'b');
+    expect(tester.widget<TextField>(capture).controller!.text, 'B');
+    await tester.enterText(capture, '');
+    await tester.enterText(capture, 'email Alex #work');
+    expect(
+      tester.widget<TextField>(capture).controller!.text,
+      'email Alex #work',
+    );
+    await tester.tap(find.byKey(const ValueKey('perspective-Tags')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('New tag'));
+    await tester.pumpAndSettle();
+    final tag = find.widgetWithText(TextField, 'Name');
+    expect(
+      tester.widget<TextField>(tag).textCapitalization,
+      TextCapitalization.none,
+    );
+    await tester.enterText(tag, 'b');
+    expect(tester.widget<TextField>(tag).controller!.text, 'b');
+  }, variant: const TargetPlatformVariant({TargetPlatform.macOS}));
   testWidgets('Enter starts a task in Inbox and the current project', (
     tester,
   ) async {
@@ -105,9 +140,16 @@ void main() {
       await t.tap(find.text('Create tag “plants”'));
       await t.pumpAndSettle();
       expect((await store.listTags()).length, 1);
+      await t.enterText(
+        find.widgetWithText(TextFormField, 'Notes'),
+        'Match the pots already on the deck.',
+      );
+      expect((await store.list(project.id)).length, 1);
       await t.tap(find.text('Create'));
       await t.pumpAndSettle();
-      expect((await store.list(project.id)).last.name, 'Order pots');
+      final task = (await store.list(project.id)).last;
+      expect(task.name, 'Order pots');
+      expect(task.notes, 'Match the pots already on the deck.');
       expect((await store.listTags()).length, 2);
       await store.undo();
       expect((await store.listTags()).length, 1);
@@ -116,7 +158,7 @@ void main() {
   );
 
   testWidgets(
-    'schedule a task from the project capture field before creating it',
+    'add dates and notes from the project capture field before creating it',
     (tester) async {
       final dir = await Directory.systemTemp.createTemp(
         'theflow-schedule-capture-',
@@ -139,8 +181,8 @@ void main() {
             widget is TextField && widget.decoration?.hintText == 'New task',
       );
       await tester.enterText(inline, 'Order seedlings');
-      await tap(find.byTooltip('Schedule new task'));
-      expect(find.text('Schedule new task'), findsOneWidget);
+      await tap(find.byTooltip('Notes and scheduling'));
+      expect(find.text('New task details'), findsOneWidget);
       expect(find.text('Order seedlings'), findsWidgets);
       expect(
         tester
@@ -157,11 +199,18 @@ void main() {
         find.widgetWithText(TextField, 'Deferred'),
         '2099-01-30 09:00',
       );
+      const notes = 'Check the nursery.\nhttps://example.test/seedlings';
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Notes'),
+        notes,
+      );
+      expect(await store.list(project.id), isEmpty);
       await tap(find.widgetWithText(FilledButton, 'Create'));
       final task = (await store.list(project.id)).single;
       expect(task.name, 'Order seedlings');
       expect(task.due, '2099-02-01 16:00');
       expect(task.deferred, '2099-01-30 09:00');
+      expect(task.notes, notes);
       expect(tester.widget<TextField>(inline).controller!.text, isEmpty);
       expect(await store.list(), isEmpty);
     },

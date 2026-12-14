@@ -31,6 +31,29 @@ pub struct CompletionSettings {
 }
 
 impl Db {
+    pub(crate) fn upcoming_reminders(
+        &self,
+        due: bool,
+        minutes: u16,
+        deferred: bool,
+        now: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        self.conn
+            .prepare(UPCOMING_REMINDERS)?
+            .query_map(
+                named_params! {":due": due, ":minutes": minutes, ":deferred": deferred, ":now": now},
+                |row| {
+                    Ok(serde_json::json!({
+                        "id": row.get::<_, String>(0)?,
+                        "name": row.get::<_, String>(1)?,
+                        "label": row.get::<_, String>(2)?,
+                        "fire": row.get::<_, i64>(3)?,
+                    }))
+                },
+            )?
+            .collect()
+    }
+
     pub fn available_tasks(&self, at: DateTime<Utc>) -> Result<Vec<FullTaskRecord>> {
         self.conn
             .prepare(AVAILABLE_TASKS)?
@@ -899,8 +922,21 @@ impl Db {
         project: i64,
         tags: Vec<i64>,
         new_tags: Vec<String>,
+        dates: [TaskDateEdit; 2],
+        zone: chrono_tz::Tz,
+    ) -> EditResult<i64> {
+        self.quick_entry_with_details(name, project, tags, new_tags, dates, zone, None)
+    }
+
+    pub(crate) fn quick_entry_with_details(
+        &mut self,
+        name: &str,
+        project: i64,
+        tags: Vec<i64>,
+        new_tags: Vec<String>,
         [due, deferred]: [TaskDateEdit; 2],
         zone: chrono_tz::Tz,
+        notes: Option<&str>,
     ) -> EditResult<i64> {
         let name = name.trim();
         if name.is_empty() {
@@ -918,10 +954,11 @@ impl Db {
             |_| Ok(()),
         )?;
         let id = Self::capture_tx(&tx, project, None, name, due, default)?;
-        if let Some(date) = deferred {
+        let notes = edited_notes(None, notes);
+        if deferred.is_some() || notes.is_some() {
             tx.execute(
-                "UPDATE tasks SET [deferred]=? WHERE uniqueId=?",
-                params![date.to_rfc3339(), id],
+                "UPDATE tasks SET [deferred]=?, notes=? WHERE uniqueId=?",
+                params![deferred.map(|date| date.to_rfc3339()), notes, id],
             )?;
         }
         let mut tags: std::collections::BTreeSet<_> = tags.into_iter().collect();

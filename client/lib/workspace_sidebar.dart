@@ -37,6 +37,7 @@ class WorkspaceSidebar extends StatefulWidget {
     required this.onDelete,
     required this.onToggle,
     required this.onMove,
+    this.inboxDestinations = false,
     this.onDropTask,
   });
 
@@ -50,6 +51,7 @@ class WorkspaceSidebar extends StatefulWidget {
   final Set<int> collapsedTags;
   final ValueChanged<int> onToggleTag;
   final bool showTags;
+  final bool inboxDestinations;
   final List<SidebarEntry> entries;
   final int selectedProject;
   final Set<int> collapsed;
@@ -448,10 +450,14 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
             return item(candidates.isNotEmpty);
           }
           return DragTarget<InboxTask>(
-            key: ValueKey('inbox-project-drop-${project.id}'),
+            key: ValueKey(
+              widget.inboxDestinations
+                  ? 'inbox-project-drop-${project.id}'
+                  : 'project-drop-${project.id}',
+            ),
             onWillAcceptWithDetails: (details) =>
                 widget.canOrganize &&
-                details.data.project == Project.inbox.id &&
+                details.data.project != project.id &&
                 details.data.active,
             onAcceptWithDetails: (details) => dropTask(details.data, project),
             builder: (_, tasks, _) => item(tasks.isNotEmpty),
@@ -514,7 +520,7 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
               Expanded(
                 child: CustomScrollView(
                   key: PageStorageKey(
-                    widget.onDropTask != null
+                    widget.inboxDestinations
                         ? 'inbox-projects'
                         : widget.showTags
                         ? 'tags'
@@ -533,7 +539,7 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
                               child: Padding(
                                 padding: const EdgeInsets.only(left: 12),
                                 child: Text(
-                                  widget.onDropTask == null
+                                  !widget.inboxDestinations
                                       ? 'Projects'
                                       : 'File in project',
                                   style: const TextStyle(
@@ -565,7 +571,7 @@ class _WorkspaceSidebarState extends State<WorkspaceSidebar> {
                           ],
                         ),
                       ),
-                      if (widget.onDropTask != null && rows.isNotEmpty)
+                      if (widget.inboxDestinations && rows.isNotEmpty)
                         const SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.fromLTRB(12, 0, 8, 8),
@@ -804,16 +810,24 @@ class ReviewSidebar extends StatelessWidget {
 }
 
 class SidebarDivider extends StatelessWidget {
-  const SidebarDivider({super.key, required this.onResize});
+  const SidebarDivider({
+    super.key,
+    required this.onResize,
+    this.label = 'Resize sidebar',
+    this.trailing = false,
+  });
+
+  final String label;
+  final bool trailing;
 
   static const width = 8.0;
   final ValueChanged<double> onResize;
 
   @override
   Widget build(BuildContext context) => Semantics(
-    label: 'Resize sidebar',
-    onIncrease: () => onResize(16),
-    onDecrease: () => onResize(-16),
+    label: label,
+    onIncrease: () => onResize(trailing ? -16 : 16),
+    onDecrease: () => onResize(trailing ? 16 : -16),
     child: Focus(
       onKeyEvent: (_, event) {
         if (event is KeyUpEvent) return KeyEventResult.ignored;
@@ -834,16 +848,22 @@ class SidebarDivider extends StatelessWidget {
             excludeFromSemantics: true,
             onHorizontalDragUpdate: (details) => onResize(details.delta.dx),
             child: ColoredBox(
-              color: _background,
+              color: trailing ? Colors.transparent : _background,
               child: SizedBox(
                 width: width,
                 height: double.infinity,
                 child: Align(
-                  alignment: Alignment.centerRight,
+                  alignment: trailing
+                      ? Alignment.centerLeft
+                      : Alignment.centerRight,
                   child: VerticalDivider(
                     width: 1,
                     thickness: 1,
-                    color: Focus.of(context).hasFocus ? _mint : _selection,
+                    color: Focus.of(context).hasFocus
+                        ? _mint
+                        : trailing
+                        ? Theme.of(context).dividerColor
+                        : _selection,
                   ),
                 ),
               ),

@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'forecast_calendar.dart';
+import 'documents.dart';
 import 'inbox_store.dart';
+import 'reminders.dart';
 
 const settingsLocales = {
   'en-US': 'English (United States)',
@@ -79,7 +81,89 @@ class _SettingsDialogState extends State<SettingsDialog> {
   @override
   void initState() {
     super.initState();
+    loadNotifications();
     if (ForecastCalendar.supported) loadCalendars();
+  }
+
+  ReminderSettings? notifications;
+  bool remindersChanged = false;
+  String? notificationError;
+
+  Future<void> loadNotifications() async {
+    try {
+      final settings = await ReminderSettings.load();
+      if (mounted) setState(() => notifications = settings);
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => notificationError = 'Could not load notification settings.',
+        );
+    }
+  }
+
+  Widget notificationSettings(ReminderSettings options) {
+    Widget toggle(String label, bool value, ValueChanged<bool> change) =>
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(label),
+          value: value,
+          onChanged: saving
+              ? null
+              : (next) => setState(() {
+                  change(next);
+                  remindersChanged = true;
+                }),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Notifications', style: Theme.of(context).textTheme.titleMedium),
+        const Text('For tasks and projects on this device.'),
+        if (options.denied)
+          Text(
+            'Allow TheFlow in system notification settings to receive alerts.',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        toggle('At due time', options.due, (value) => options.due = value),
+        DropdownButtonFormField<int>(
+          initialValue: options.minutes,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Before due time',
+            border: OutlineInputBorder(),
+          ),
+          items: [
+            for (final entry in const {
+              0: 'Off',
+              5: '5 minutes',
+              10: '10 minutes',
+              15: '15 minutes',
+              30: '30 minutes',
+              60: '1 hour',
+              120: '2 hours',
+              1440: '1 day',
+            }.entries)
+              DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+          ],
+          onChanged: saving
+              ? null
+              : (value) => setState(() {
+                  options.minutes = value!;
+                  remindersChanged = true;
+                }),
+        ),
+        toggle(
+          'At deferred time',
+          options.deferred,
+          (value) => options.deferred = value,
+        ),
+        toggle(
+          'Notification sound',
+          options.sound,
+          (value) => options.sound = value,
+        ),
+      ],
+    );
   }
 
   Future<void> loadCalendars({bool connect = false}) async {
@@ -120,6 +204,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
       error = null;
     });
     try {
+      if (remindersChanged && !await notifications!.save()) {
+        notifications!.denied = true;
+        throw StateError(
+          'Allow notifications for TheFlow in system settings or turn off the alerts.',
+        );
+      }
       await widget.store.setPreferences(value);
       if (calendarsChanged) await ForecastCalendar.select(selectedCalendars);
       if (mounted) Navigator.pop(context, value);
@@ -290,6 +380,11 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   ? null
                   : (value) => setState(() => enterCreatesNext = value),
             ),
+            if (notifications case final options?) ...[
+              const Divider(height: 1),
+              notificationSettings(options),
+            ],
+            if (notificationError case final message?) Text(message),
             if (calendar != null ||
                 loadingCalendars ||
                 calendarError != null) ...[
@@ -301,6 +396,14 @@ class _SettingsDialogState extends State<SettingsDialog> {
               icon: const Icon(Icons.sync),
               label: const Text('Sync'),
             ),
+            if (documentsSupported)
+              OutlinedButton.icon(
+                onPressed: saving
+                    ? null
+                    : () => showDocuments(context, widget.store),
+                icon: const Icon(Icons.attach_file),
+                label: const Text('Local documents'),
+              ),
             if (error case final message?)
               Text(
                 message,

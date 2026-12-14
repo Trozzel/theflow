@@ -11,6 +11,40 @@ import 'package:theflow/workspace_sidebar.dart';
 void main() {
   LiveTestWidgetsFlutterBinding();
   verifyInboxWorkflow();
+
+  test(
+    'Watch captures are committed before acknowledgment and deduplicated',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('theflow-watch-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = InboxStore(
+        directory.uri.resolve('tasks.sqlite').toFilePath(),
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const id = '2849acf1-56be-410e-9d04-d005e4946aae';
+      var acknowledged = 0;
+      messenger.setMockMethodCallHandler(InboxStore.watchInbox, (call) async {
+        if (call.method == 'pending') {
+          return [
+            {'id': id, 'name': 'Captured on Watch'},
+          ];
+        }
+        expect(call.method, 'acknowledge');
+        expect(call.arguments, id);
+        expect((await store.list()).single.name, 'Captured on Watch');
+        expect(await store.pendingSyncActions(), hasLength(1));
+        acknowledged++;
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(InboxStore.watchInbox, null);
+      });
+      expect(await store.receiveWatchCaptures(), isTrue);
+      expect(await store.receiveWatchCaptures(), isTrue);
+      expect(acknowledged, 2);
+    },
+  );
 }
 
 Future<void> settleInspector(WidgetTester tester) async {
@@ -280,6 +314,58 @@ void verifyInboxWorkflow() {
     expect((await db.list()).single.due, '2027-03-09 09:00');
   });
   testWidgets(
+    'nesting by drag preserves children and prevents cycles',
+    (tester) async {
+      final dir = await Directory.systemTemp.createTemp('nest-drag-');
+      addTearDown(() => dir.delete(recursive: true));
+      final db = InboxStore('${dir.path}/tasks.sqlite');
+      await db.capture('Garden');
+      await db.capture('Plant');
+      final parent = (await db.list()).first;
+      final child = (await db.list()).last;
+      await db.capture('Dig', child.project, child.key);
+      await tester.pumpWidget(
+        MaterialApp(home: Inbox(openStore: () async => db)),
+      );
+      await tester.pumpAndSettle();
+      final touch =
+          Theme.of(tester.element(find.byType(Inbox))).platform ==
+          TargetPlatform.iOS;
+      Future<void> drag(String from, String to) async {
+        final start = tester.getCenter(find.text(from));
+        final end = tester.getCenter(find.text(to));
+        final gesture = await tester.startGesture(
+          start,
+          kind: touch ? PointerDeviceKind.touch : PointerDeviceKind.mouse,
+        );
+        if (touch) await tester.pump(const Duration(milliseconds: 600));
+        await gesture.moveBy(Offset(0, end.dy > start.dy ? 24 : -24));
+        await tester.pump();
+        await gesture.moveTo(end);
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+      }
+
+      await drag('Plant', 'Garden');
+      Future<int?> parentOf(String name) async =>
+          (await db.list()).singleWhere((t) => t.name == name).parent;
+      expect(await parentOf('Plant'), parent.key);
+      expect(await parentOf('Dig'), child.key);
+      await drag('Garden', 'Dig');
+      expect(await parentOf('Garden'), isNull);
+      expect(find.text('Retry'), findsNothing);
+      await tester.tap(find.byTooltip('Undo'));
+      await tester.pumpAndSettle();
+      expect(await parentOf('Plant'), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  testWidgets(
     'sequential project shows inherited blockers and restores them on undo',
     (tester) async {
       final folder = await Directory.systemTemp.createTemp('theflow-outline-');
@@ -318,6 +404,20 @@ void verifyInboxWorkflow() {
         findsOneWidget,
       );
       expect(find.text('Blocked by Book venue'), findsOneWidget);
+      expect(
+        find.ancestor(
+          of: find.text('Send invitations'),
+          matching: find.byWidgetPredicate(
+            (w) => w is Opacity && w.opacity == 0.62,
+          ),
+        ),
+        findsOneWidget,
+      );
+      await tap(find.byTooltip('Hide blocked tasks'));
+      expect(find.text('Send invitations'), findsNothing);
+      expect(find.text('Book venue'), findsOneWidget);
+      await tap(find.byTooltip('Show blocked tasks'));
+      expect(find.text('Send invitations'), findsOneWidget);
       await tap(find.byTooltip('Back to tasks'));
       await tap(find.byTooltip('Complete Book venue'));
       expect(find.text('Blocked by Book venue'), findsNothing);
